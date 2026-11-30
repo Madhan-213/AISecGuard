@@ -9,6 +9,7 @@ import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { useAdminAuth } from '../context/AdminAuthContext';
 import { useTheme } from '../../hooks/useTheme';
 import { useToast } from '../../context/ToastContext';
+import LiveClock from '../../components/LiveClock';
 import {
   LayoutDashboard,
   Users,
@@ -363,6 +364,7 @@ export default function AdminLayout({ children }) {
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem' }}>
+            <LiveClock />
             {/* Theme Toggle */}
             <button
               type="button"

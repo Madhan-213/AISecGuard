@@ -6,7 +6,7 @@ import pytest
 
 from app.core.config import settings
 from app.services import signing_service
-from tests.supply_chain_helpers import SAFE_CSV, SAFE_PICKLE, auth_headers, scan, upload
+from tests.supply_chain_helpers import SAFE_CSV, SAFE_PICKLE, _resolve_headers, auth_headers, scan, upload
 
 
 @pytest.fixture(autouse=True)
@@ -18,7 +18,7 @@ def isolated_key(tmp_path, monkeypatch):
 
 
 def _bom(client, artifact_id):
-    resp = client.get(f"/api/v1/artifacts/{artifact_id}/mlbom")
+    resp = client.get(f"/api/v1/artifacts/{artifact_id}/mlbom", headers=_resolve_headers(client, None))
     assert resp.status_code == 200, resp.text
     return resp.json()
 
@@ -74,4 +74,4 @@ def test_signed_artifact_is_marked_in_bom(client):
 
 
 def test_bom_for_missing_artifact_is_404(client):
-    assert client.get("/api/v1/artifacts/does-not-exist/mlbom").status_code == 404
+    assert client.get("/api/v1/artifacts/does-not-exist/mlbom", headers=auth_headers(client)).status_code == 404

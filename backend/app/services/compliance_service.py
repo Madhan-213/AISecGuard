@@ -120,12 +120,12 @@ def compliance_report(db: Session, artifact: Artifact) -> dict:
             ))
 
             # 10(2)(f) Formula Injection / Poisoning
-            injection_free = "DATA-012" not in finding_rules
+            injection_free = "DATA-015" not in finding_rules
             controls.append(_control(
                 "Art. 10(2)(f)",
                 "Data Poisoning & Formula Injection Mitigation",
                 MET if injection_free else GAP,
-                [f"Cell-level formula injection pass (DATA-012): {'Clean (no executable cells)' if injection_free else 'DANGEROUS: Formula injection payload detected'}"],
+                [f"Cell-level formula injection pass (DATA-015): {'Clean (no executable cells)' if injection_free else 'DANGEROUS: Formula injection payload detected'}"],
                 None if injection_free else "Sanitize formula injection characters (=, @, +, -) from table cells.",
                 article="Article 10",
             ))
@@ -161,7 +161,7 @@ def compliance_report(db: Session, artifact: Artifact) -> dict:
         "Art. 11",
         "Technical Documentation (Annex IV)",
         MET if scan else GAP,
-        ["Standardized ML-BOM (CycloneDX 1.5 JSON) and Model Card available for export"] if scan else [],
+        ["Standardized ML-BOM (CycloneDX 1.6 JSON) and Model Card available for export"] if scan else [],
         None if scan else "Scan the artifact to generate complete technical documentation.",
         article="Article 11",
     ))
@@ -241,7 +241,7 @@ def compliance_report(db: Session, artifact: Artifact) -> dict:
             "Art. 15",
             "Accuracy, Robustness and Cybersecurity",
             GAP if has_critical else MET,
-            [f"Latest scan risk {risk_lvl}: composite risk score {scan.risk_score}/100."],
+            [f"Latest scan risk {risk_lvl}: composite risk score {scan.risk_score} (CRITICAL >= 30)."],
             "Resolve high and critical security findings before deployment." if has_critical else None,
             article="Article 15",
         ))
@@ -251,13 +251,13 @@ def compliance_report(db: Session, artifact: Artifact) -> dict:
             "Art. 15(1)",
             "Structural Robustness & Fault Resilience",
             GAP if has_critical else MET,
-            [f"Static zero-execution analysis: Composite risk is {risk_lvl} ({scan.risk_score}/100)"],
+            [f"Static zero-execution analysis: Composite risk is {risk_lvl} (score {scan.risk_score})"],
             "Resolve high and critical security findings before deployment." if has_critical else None,
             article="Article 15",
         ))
 
         # 15(3)(a) Deserialization & RCE
-        rce_rules = {"MODEL-001", "MODEL-002", "MODEL-009", "MODEL-010", "MODEL-ZIP-001"}
+        rce_rules = {"MODEL-001", "MODEL-002", "MODEL-009", "MODEL-010", "MODEL-012", "MODEL-ZIP-001"}
         rce_flagged = any(r in finding_rules for r in rce_rules)
         controls.append(_control(
             "Art. 15(3)(a)",

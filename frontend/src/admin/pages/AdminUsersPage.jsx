@@ -23,6 +23,8 @@ import {
 import { adminUsersApi, adminErrorMessage } from '../api/adminClient';
 import { useAdminAuth } from '../context/AdminAuthContext';
 import { useToast } from '../../context/ToastContext';
+import PaginationControl from '../../components/PaginationControl';
+import { formatDateTime } from '../../utils/dateTime';
 
 export default function AdminUsersPage() {
   const toast = useToast();
@@ -35,6 +37,8 @@ export default function AdminUsersPage() {
   const [searchQuery, setSearchQuery] = useState('');
   const [roleFilter, setRoleFilter] = useState('ALL');
   const [statusFilter, setStatusFilter] = useState('ALL'); // ALL, ACTIVE, SUSPENDED
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
 
   // Selected user for inspection drawer
   const [selectedUser, setSelectedUser] = useState(null);
@@ -137,6 +141,15 @@ export default function AdminUsersPage() {
       return roleMatch && statusMatch && searchMatch;
     });
   }, [users, roleFilter, statusFilter, searchQuery]);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [roleFilter, statusFilter, searchQuery, pageSize]);
+
+  const paginatedUsers = useMemo(() => {
+    const start = (currentPage - 1) * pageSize;
+    return filteredUsers.slice(start, start + pageSize);
+  }, [filteredUsers, currentPage, pageSize]);
 
   return (
     <div className="page-container animate-fade-in" style={{ padding: '1.5rem', maxWidth: 1400, margin: '0 auto' }}>
@@ -254,28 +267,42 @@ export default function AdminUsersPage() {
             <div style={{ fontWeight: 600 }}>No users found matching query.</div>
           </div>
         ) : (
-          <div style={{ overflowX: 'auto' }}>
-            <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.82rem' }}>
-              <thead>
-                <tr style={{ borderBottom: '1px solid var(--color-border)', background: 'var(--color-table-header-bg)', color: 'var(--color-text-muted)', fontSize: '0.72rem', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-                  <th style={{ padding: '0.85rem 1rem' }}>User / Identity</th>
-                  <th style={{ padding: '0.85rem 1rem' }}>Role</th>
-                  <th style={{ padding: '0.85rem 1rem' }}>Status</th>
-                  <th style={{ padding: '0.85rem 1rem' }}>Uploads</th>
-                  <th style={{ padding: '0.85rem 1rem' }}>Scans Run</th>
-                  <th style={{ padding: '0.85rem 1rem' }}>Last Login</th>
-                  <th style={{ padding: '0.85rem 1rem', textAlign: 'right' }}>Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filteredUsers.map((u) => {
-                  const isCurrent = u.id === adminUser?.id;
-                  return (
-                    <tr
-                      key={u.id}
-                      style={{ borderBottom: '1px solid var(--color-border)', transition: 'background-color 0.15s ease' }}
-                      className="table-row-hover"
-                    >
+          <>
+            <PaginationControl
+              currentPage={currentPage}
+              totalItems={filteredUsers.length}
+              pageSize={pageSize}
+              onPageChange={setCurrentPage}
+              onPageSizeChange={setPageSize}
+              itemLabel="users"
+              position="top"
+            />
+            <div style={{ overflowX: 'auto' }}>
+              <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.82rem' }}>
+                <thead>
+                  <tr style={{ borderBottom: '1px solid var(--color-border)', background: 'var(--color-table-header-bg)', color: 'var(--color-text-muted)', fontSize: '0.72rem', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                    <th style={{ padding: '0.85rem 1rem', width: 46 }}>#</th>
+                    <th style={{ padding: '0.85rem 1rem' }}>User / Identity</th>
+                    <th style={{ padding: '0.85rem 1rem' }}>Role</th>
+                    <th style={{ padding: '0.85rem 1rem' }}>Status</th>
+                    <th style={{ padding: '0.85rem 1rem' }}>Uploads</th>
+                    <th style={{ padding: '0.85rem 1rem' }}>Scans Run</th>
+                    <th style={{ padding: '0.85rem 1rem' }}>Last Login</th>
+                    <th style={{ padding: '0.85rem 1rem', textAlign: 'right' }}>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {paginatedUsers.map((u, idx) => {
+                    const isCurrent = u.id === adminUser?.id;
+                    return (
+                      <tr
+                        key={u.id}
+                        style={{ borderBottom: '1px solid var(--color-border)', transition: 'background-color 0.15s ease' }}
+                        className="table-row-hover"
+                      >
+                        <td style={{ padding: '0.85rem 1rem', fontFamily: 'monospace', fontSize: '0.75rem', fontWeight: 700, color: 'var(--color-text-muted)' }}>
+                          {(currentPage - 1) * pageSize + idx + 1}
+                        </td>
                       <td style={{ padding: '0.85rem 1rem' }}>
                         <div style={{ fontWeight: 700, color: 'var(--color-text)' }}>
                           {u.full_name || 'Anonymous User'}
@@ -321,7 +348,7 @@ export default function AdminUsersPage() {
                         {u.scan_count}
                       </td>
                       <td style={{ padding: '0.85rem 1rem', color: 'var(--color-text-muted)', whiteSpace: 'nowrap' }}>
-                        {u.last_login ? new Date(u.last_login).toLocaleString() : 'Never'}
+                        {u.last_login ? formatDateTime(u.last_login) : 'Never'}
                       </td>
                       <td style={{ padding: '0.85rem 1rem', textAlign: 'right' }}>
                         <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}>
@@ -376,9 +403,18 @@ export default function AdminUsersPage() {
                     </tr>
                   );
                 })}
-              </tbody>
-            </table>
-          </div>
+                </tbody>
+              </table>
+            </div>
+            <PaginationControl
+              currentPage={currentPage}
+              totalItems={filteredUsers.length}
+              pageSize={pageSize}
+              onPageChange={setCurrentPage}
+              itemLabel="users"
+              position="bottom"
+            />
+          </>
         )}
       </div>
 
@@ -516,7 +552,7 @@ export default function AdminUsersPage() {
                   </div>
                   <div>
                     <span style={{ color: 'var(--color-text-muted)' }}>Registered: </span>
-                    <span style={{ color: 'var(--color-text)' }}>{new Date(userDetailData.user.created_at).toLocaleDateString()}</span>
+                    <span style={{ color: 'var(--color-text)' }}>{formatDateTime(userDetailData.user.created_at)}</span>
                   </div>
                 </div>
 
@@ -530,7 +566,7 @@ export default function AdminUsersPage() {
                     userDetailData.recent_activities.map((a) => (
                       <div key={a.id} style={{ padding: '0.5rem 0.65rem', background: 'var(--color-bg)', border: '1px solid var(--color-border)', borderRadius: 6, fontSize: '0.75rem', display: 'flex', justifyContent: 'space-between' }}>
                         <span>{a.details || a.action}</span>
-                        <span style={{ color: 'var(--color-text-muted)', fontSize: '0.7rem' }}>{new Date(a.created_at).toLocaleString()}</span>
+                        <span style={{ color: 'var(--color-text-muted)', fontSize: '0.7rem' }}>{formatDateTime(a.created_at, { includeSeconds: true })}</span>
                       </div>
                     ))
                   )}
@@ -551,7 +587,7 @@ export default function AdminUsersPage() {
                           </span>
                           <span style={{ color: 'var(--color-text-muted)', marginLeft: '0.5rem' }}>IP: {l.ip_address}</span>
                         </div>
-                        <span style={{ color: 'var(--color-text-muted)', fontSize: '0.7rem' }}>{new Date(l.login_time).toLocaleString()}</span>
+                        <span style={{ color: 'var(--color-text-muted)', fontSize: '0.7rem' }}>{formatDateTime(l.login_time, { includeSeconds: true })}</span>
                       </div>
                     ))
                   )}

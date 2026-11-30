@@ -1,172 +1,155 @@
 /**
  * AISecGuard — Scan Detail & Remediation Report
- * Deep-dive findings inspection, circular risk gauge, copyable SHA-256 hash, and PDF/JSON export.
+ * Uses tokenStorage for authenticated report exports and integrates SupplyChainPanel.
  */
 
 import { useEffect, useState } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
-import { scansApi, artifactsApi } from '../api/client';
-import SupplyChainPanel from '../components/supply/SupplyChainPanel';
-import { useToast } from '../context/ToastContext';
+import { useNavigate, useParams } from 'react-router-dom';
 import {
-  ShieldCheck,
-  Download,
-  Lock,
-  Copy,
-  Check,
+  ArrowLeft,
   ChevronDown,
   ChevronRight,
+  Download,
   FileCode,
-  ArrowLeft,
+  FileSearch,
+  Lock,
+  RefreshCw,
+  ShieldAlert,
+  ShieldCheck,
   Trash2,
-  X,
 } from 'lucide-react';
+import { apiErrorMessage, artifactsApi, scansApi, tokenStorage } from '../api/client';
+import { useAuth } from '../context/AuthContext';
+import { useToast } from '../context/ToastContext';
+import SupplyChainPanel from '../components/supply/SupplyChainPanel';
+import PaginationControl from '../components/PaginationControl';
 import { deviceCache } from '../utils/deviceCache';
+import {
+  ConfirmModal,
+  CopyHashButton,
+  EmptyState,
+  ErrorState,
+  InvestigationStatusBadge,
+  LoadingState,
+  PageHeader,
+  PageShell,
+  RiskBadge,
+  SectionPanel,
+  SeverityBadge,
+  StatusBadge,
+  TypeBadge,
+  formatBytes,
+  formatDateTime,
+} from '../components/ui/AnalystUI';
 
 const SEVERITY_ORDER = ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'INFORMATIONAL'];
 
-const SEV_CONFIG = {
-  CRITICAL: {
-    bg: 'rgba(220, 38, 38, 0.1)',
-    border: 'rgba(220, 38, 38, 0.35)',
-    text: '#f87171',
-    badgeCls: 'badge-critical',
-  },
-  HIGH: {
-    bg: 'rgba(234, 88, 12, 0.1)',
-    border: 'rgba(234, 88, 12, 0.35)',
-    text: '#fb923c',
-    badgeCls: 'badge-high',
-  },
-  MEDIUM: {
-    bg: 'rgba(202, 138, 4, 0.1)',
-    border: 'rgba(202, 138, 4, 0.35)',
-    text: '#fbbf24',
-    badgeCls: 'badge-medium',
-  },
-  LOW: {
-    bg: 'rgba(16, 185, 129, 0.1)',
-    border: 'rgba(16, 185, 129, 0.35)',
-    text: '#34d399',
-    badgeCls: 'badge-low',
-  },
-  INFORMATIONAL: {
-    bg: 'rgba(100, 116, 139, 0.1)',
-    border: 'rgba(100, 116, 139, 0.3)',
-    text: '#94a3b8',
-    badgeCls: 'badge-info',
-  },
-};
-
-const RISK_GAUGE_COLORS = {
-  CRITICAL: '#ef4444',
-  HIGH:     '#f97316',
-  MEDIUM:   '#f59e0b',
-  LOW:      '#10b981',
-  UNKNOWN:  '#64748b',
-};
-
-function FindingAccordionItem({ finding }) {
+function FindingAccordionItem({ finding, rowNumber, onInvestigate }) {
   const [open, setOpen] = useState(false);
-  const cfg = SEV_CONFIG[finding.severity] || SEV_CONFIG.INFORMATIONAL;
-
   return (
-    <div style={{
-      border: `1px solid ${open ? cfg.border : 'var(--color-border)'}`,
-      borderRadius: 12,
-      overflow: 'hidden',
-      marginBottom: '0.875rem',
-      background: open ? 'var(--color-surface)' : 'var(--color-card-subtle-bg)',
-      transition: 'all 0.2s ease',
-    }}>
-      <button
-        type="button"
+    <div
+      style={{
+        border: '1px solid var(--color-border)',
+        borderRadius: 10,
+        marginBottom: '0.75rem',
+        background: open ? 'var(--color-surface)' : 'var(--color-card-subtle-bg)',
+        overflow: 'hidden',
+      }}
+    >
+      <div
         style={{
-          width: '100%',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
-          padding: '1rem 1.25rem',
-          background: open ? cfg.bg : 'transparent',
-          cursor: 'pointer',
-          border: 'none',
-          color: 'var(--color-text)',
-          textAlign: 'left',
-          gap: '1rem',
+          gap: '0.6rem',
+          padding: '0.55rem 0.9rem',
         }}
-        onClick={() => setOpen(prev => !prev)}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flex: 1 }}>
-          <span className={`badge ${cfg.badgeCls}`}>
-            {finding.severity}
-          </span>
-          <span style={{ fontWeight: 600, fontSize: '0.9rem', color: 'var(--color-text)' }}>
-            {finding.title}
-          </span>
+        <button
+          type="button"
+          onClick={() => setOpen((o) => !o)}
+          style={{
+            flex: 1,
+            display: 'flex',
+            alignItems: 'center',
+            gap: '0.65rem',
+            flexWrap: 'wrap',
+            padding: '0.3rem 0.15rem',
+            background: 'transparent',
+            border: 'none',
+            color: 'var(--color-text)',
+            cursor: 'pointer',
+            textAlign: 'left',
+            minWidth: 0,
+          }}
+        >
+          {open ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+          {rowNumber != null && (
+            <span className="font-mono tabular-nums" style={{ fontSize: '0.72rem', fontWeight: 700, color: 'var(--color-text-muted)' }}>
+              #{rowNumber}
+            </span>
+          )}
+          <SeverityBadge level={finding.severity} compact />
+          <InvestigationStatusBadge status={finding.investigation_status} compact />
           {finding.rule_id && (
-            <span style={{
-              fontSize: '0.7rem',
-              background: 'rgba(59, 130, 246, 0.18)',
-              color: '#60a5fa',
-              padding: '0.15rem 0.45rem',
-              borderRadius: 4,
-              fontFamily: 'monospace',
-            }}>
+            <span className="font-mono" style={{ fontSize: '0.72rem', fontWeight: 700, color: 'var(--color-primary)' }}>
               {finding.rule_id}
             </span>
           )}
-        </div>
-        <div style={{ color: '#94a3b8' }}>
-          {open ? <ChevronDown size={18} /> : <ChevronRight size={18} />}
-        </div>
-      </button>
+          <span style={{ fontWeight: 600, fontSize: '0.88rem' }}>{finding.title}</span>
+        </button>
+
+        <button
+          type="button"
+          className="btn btn-secondary"
+          onClick={() => onInvestigate(finding.id)}
+          style={{ fontSize: '0.74rem', padding: '0.32rem 0.7rem', flexShrink: 0 }}
+        >
+          <FileSearch size={13} />
+          <span>Investigate</span>
+        </button>
+      </div>
 
       {open && (
-        <div style={{ padding: '1.25rem', borderTop: '1px solid var(--color-border)' }}>
-          {/* Description */}
-          <p style={{ fontSize: '0.875rem', color: 'var(--color-text-muted)', lineHeight: 1.5, marginBottom: '1rem' }}>
+        <div style={{ padding: '1rem 1.05rem', borderTop: '1px solid var(--color-border)' }}>
+          <p style={{ fontSize: '0.84rem', color: 'var(--color-text-muted)', lineHeight: 1.55, marginBottom: '0.85rem' }}>
             {finding.description}
           </p>
 
-          {/* Evidence snippet */}
           {finding.evidence && (
-            <div style={{ marginBottom: '1rem' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.72rem', fontWeight: 700, color: '#94a3b8', textTransform: 'uppercase', marginBottom: '0.35rem' }}>
-                <FileCode size={14} />
-                <span>Extracted Telemetry & Byte Evidence</span>
+            <div style={{ marginBottom: '0.85rem' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.7rem', fontWeight: 700, color: 'var(--color-text-muted)', textTransform: 'uppercase', marginBottom: '0.35rem' }}>
+                <FileCode size={13} />
+                <span>Static Evidence</span>
               </div>
-              <pre style={{
-                background: 'var(--color-code-bg)',
-                border: '1px solid var(--color-border)',
-                borderRadius: 8,
-                padding: '0.875rem 1rem',
-                fontSize: '0.78rem',
-                color: '#93c5fd',
-                overflowX: 'auto',
-                whiteSpace: 'pre-wrap',
-                wordBreak: 'break-all',
-              }}>
+              <pre style={{ background: 'var(--color-code-bg)', border: '1px solid var(--color-border)', borderRadius: 8, padding: '0.75rem', fontSize: '0.76rem', color: 'var(--color-text)', overflowX: 'auto', whiteSpace: 'pre-wrap' }}>
                 {finding.evidence}
               </pre>
             </div>
           )}
 
-          {/* Remediation Recommendation */}
           {finding.recommendation && (
-            <div style={{
-              background: 'rgba(16, 185, 129, 0.08)',
-              border: '1px solid rgba(16, 185, 129, 0.25)',
-              borderRadius: 8,
-              padding: '0.875rem 1rem',
-            }}>
-              <div style={{ fontSize: '0.72rem', fontWeight: 700, color: '#34d399', textTransform: 'uppercase', marginBottom: '0.3rem' }}>
-                ✓ Prescribed Mitigation
+            <div style={{ background: 'rgba(16,185,129,0.08)', border: '1px solid rgba(16,185,129,0.25)', borderRadius: 8, padding: '0.75rem 0.9rem', marginBottom: '0.85rem' }}>
+              <div style={{ fontSize: '0.7rem', fontWeight: 700, color: '#10b981', textTransform: 'uppercase', marginBottom: 4 }}>
+                Recommended Remediation
               </div>
-              <p style={{ fontSize: '0.85rem', color: 'var(--color-text)', lineHeight: 1.45 }}>
+              <p style={{ fontSize: '0.82rem', color: 'var(--color-text)', margin: 0, lineHeight: 1.45 }}>
                 {finding.recommendation}
               </p>
             </div>
           )}
+
+          <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => onInvestigate(finding.id)}
+              style={{ fontSize: '0.76rem', padding: '0.38rem 0.85rem' }}
+            >
+              <FileSearch size={13} />
+              <span>Open Investigation Workspace</span>
+            </button>
+          </div>
         </div>
       )}
     </div>
@@ -177,516 +160,352 @@ export default function ScanDetailPage() {
   const { scanId } = useParams();
   const navigate = useNavigate();
   const toast = useToast();
-  // Check local device cache memory first
-  const cachedScan = deviceCache.getScan(scanId);
-  const cachedArtifact = cachedScan ? (cachedScan.artifact || deviceCache.getArtifact(cachedScan.artifact_id)) : null;
+  const { user } = useAuth();
+  const canMutate = user?.role !== 'AUDITOR';
 
-  const [scan, setScan] = useState(cachedScan);
-  const [artifact, setArtifact] = useState(cachedArtifact);
-  const [loading, setLoading] = useState(!cachedScan);
+  const [scan, setScan] = useState(() => deviceCache.getScan(scanId));
+  const [artifact, setArtifact] = useState(null);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [exportingFormat, setExportingFormat] = useState(null);
-  const [copiedHash, setCopiedHash] = useState(false);
+  const [exportError, setExportError] = useState('');
+  const [severityFilter, setSeverityFilter] = useState('ALL');
+  const [findingsPage, setFindingsPage] = useState(1);
+  const [findingsPageSize, setFindingsPageSize] = useState(10);
+  const [rerunning, setRerunning] = useState(false);
   const [showDeleteModal, setShowDeleteModal] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
-  const handleDelete = async () => {
-    setDeleting(true);
-    try {
-      await scansApi.delete(scanId, true);
-    } catch (e) {
-      console.warn('Backend delete error:', e);
-    }
-    deviceCache.deleteScan(scanId);
-    toast.success('Scan record and associated files permanently deleted.');
-    navigate('/scans');
-  };
-
   useEffect(() => {
-    // If not in cache or updating from backend
-    scansApi.get(scanId)
-      .then(res => {
+    let active = true;
+    scansApi
+      .get(scanId)
+      .then((res) => {
+        if (!active) return null;
         setScan(res.data);
         deviceCache.saveScan(res.data);
         return artifactsApi.get(res.data.artifact_id);
       })
-      .then(res => {
-        setArtifact(res.data);
-        deviceCache.saveArtifact(res.data);
-      })
-      .catch(() => {
-        // If backend fails, check if we already have it in device cache
-        const local = deviceCache.getScan(scanId);
-        if (local) {
-          setScan(local);
-          setArtifact(local.artifact || deviceCache.getArtifact(local.artifact_id));
-        } else {
-          setError('Scan details not found in device cache or server.');
+      .then((artRes) => {
+        if (active && artRes?.data) {
+          setArtifact(artRes.data);
+          deviceCache.saveArtifact(artRes.data);
         }
       })
-      .finally(() => setLoading(false));
+      .catch((err) => {
+        if (active) setError(apiErrorMessage(err, 'Unable to load scan report.'));
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
   }, [scanId]);
 
   useEffect(() => {
-    if (!scan?.status || (scan.status !== 'RUNNING' && scan.status !== 'QUEUED')) return;
-    const pollTimer = setInterval(() => {
-      scansApi.get(scanId)
-        .then(res => {
-          setScan(res.data);
-          deviceCache.saveScan(res.data);
-        })
-        .catch(() => {});
-    }, 800);
-    return () => clearInterval(pollTimer);
+    if (!scan?.status || !['RUNNING', 'QUEUED'].includes(scan.status)) return undefined;
+    const timer = window.setInterval(() => {
+      scansApi.get(scanId).then((res) => setScan(res.data)).catch(() => {});
+    }, 1000);
+    return () => window.clearInterval(timer);
   }, [scan?.status, scanId]);
-
-  const handleCopyHash = () => {
-    if (artifact?.sha256) {
-      navigator.clipboard.writeText(artifact.sha256);
-      setCopiedHash(true);
-      toast.success('Cryptographic SHA-256 copied to clipboard.');
-      setTimeout(() => setCopiedHash(false), 2000);
-    }
-  };
 
   const handleExport = async (format) => {
     setExportingFormat(format);
+    setExportError('');
     const url = scansApi.reportUrl(scanId, format);
-    const token = localStorage.getItem('access_token');
+    const token = tokenStorage.read('access_token');
     try {
       const res = await fetch(url, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
-      if (!res.ok) throw new Error('Export returned non-200');
+      if (!res.ok) {
+        const detail = await res.text().catch(() => '');
+        throw new Error(detail || `Report generation returned HTTP ${res.status}`);
+      }
       const blob = await res.blob();
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
       a.download = `aisecguard_report_${scanId.slice(0, 8)}.${format}`;
       a.click();
-      toast.success(`Exported ${format.toUpperCase()} report successfully.`);
-    } catch {
-      // Fallback export from local device cache memory
-      if (format === 'json' && scan) {
-        const jsonBlob = new Blob([JSON.stringify({
-          scan_id: scan.id,
-          scan_type: scan.scan_type,
-          risk_score: scan.risk_score,
-          risk_level: scan.risk_level,
-          artifact: artifact || scan.artifact,
-          findings: scan.findings || [],
-          exported_from: 'Local Device Cache Memory',
-          exported_at: new Date().toISOString(),
-        }, null, 2)], { type: 'application/json' });
-        const a = document.createElement('a');
-        a.href = URL.createObjectURL(jsonBlob);
-        a.download = `aisecguard_report_${scanId.slice(0, 8)}.json`;
-        a.click();
-        toast.success('Exported JSON report from device cache memory.');
-      } else {
-        toast.error(`Exporting ${format.toUpperCase()} report requires active backend with ReportLab.`);
-      }
+      URL.revokeObjectURL(a.href);
+      toast.success(`Exported ${format.toUpperCase()} report.`);
+    } catch (err) {
+      const msg = apiErrorMessage(err, `Failed to export ${format.toUpperCase()} report.`);
+      setExportError(msg);
+      toast.error(msg);
     } finally {
       setExportingFormat(null);
     }
   };
 
-  if (loading) {
+  const handleRerunScan = async () => {
+    if (!scan?.artifact_id || rerunning) return;
+    setRerunning(true);
+    try {
+      const res = await scansApi.create(scan.artifact_id);
+      toast.success('Re-scan dispatched.');
+      navigate(`/scans/${res.data.id}/progress`);
+    } catch (err) {
+      toast.error(apiErrorMessage(err, 'Failed to trigger re-scan.'));
+      setRerunning(false);
+    }
+  };
+
+  const handleDelete = async () => {
+    setDeleting(true);
+    try {
+      await scansApi.delete(scanId, true);
+      deviceCache.deleteScan(scanId);
+      toast.success('Scan deleted permanently.');
+      navigate('/scans');
+    } catch (err) {
+      toast.error(apiErrorMessage(err, 'Delete failed.'));
+      setDeleting(false);
+    }
+  };
+
+  if (loading && !scan) {
     return (
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', gap: '0.875rem' }}>
-        <span className="spinner" style={{ width: 32, height: 32 }} />
-        <span style={{ color: 'var(--color-text-muted)' }}>Retrieving scan results…</span>
-      </div>
+      <PageShell maxWidth={1120}>
+        <SectionPanel><LoadingState message="Loading inspection report…" rows={6} /></SectionPanel>
+      </PageShell>
     );
   }
 
-  if (error || !scan) {
+  if (error && !scan) {
     return (
-      <div style={{ padding: '2rem 2.5rem', maxWidth: 900, margin: '0 auto' }}>
-        <div className="alert-error">{error || 'Scan not found.'}</div>
-        <button className="btn btn-ghost" style={{ marginTop: '1rem' }} onClick={() => navigate('/scans')}>
-          <ArrowLeft size={16} />
-          <span>Return to Scans Inventory</span>
-        </button>
-      </div>
+      <PageShell maxWidth={900}>
+        <SectionPanel>
+          <ErrorState message={error} onRetry={() => window.location.reload()} />
+        </SectionPanel>
+      </PageShell>
     );
   }
 
-  const findings = scan.findings || [];
-  const riskGaugeColor = RISK_GAUGE_COLORS[scan.risk_level] || '#64748b';
-  const sortedFindings = [...findings].sort((a, b) =>
-    SEVERITY_ORDER.indexOf(a.severity) - SEVERITY_ORDER.indexOf(b.severity)
+  const findings = scan?.findings || [];
+  const severityCounts = Object.fromEntries(
+    SEVERITY_ORDER.map((sev) => [sev, findings.filter((f) => f.severity === sev).length])
+  );
+  const filteredFindings = severityFilter === 'ALL'
+    ? findings
+    : findings.filter((f) => f.severity === severityFilter);
+  const sortedFindings = [...filteredFindings].sort(
+    (a, b) => SEVERITY_ORDER.indexOf(a.severity) - SEVERITY_ORDER.indexOf(b.severity)
+  );
+  const totalFindingPages = Math.max(1, Math.ceil(sortedFindings.length / findingsPageSize));
+  const safeFindingsPage = Math.min(findingsPage, totalFindingPages);
+  const paginatedScanFindings = sortedFindings.slice(
+    (safeFindingsPage - 1) * findingsPageSize,
+    safeFindingsPage * findingsPageSize
   );
 
   return (
-    <div className="fade-in" style={{ padding: '2rem 2.5rem', maxWidth: 1080, margin: '0 auto' }}>
-      {/* Top Breadcrumb & Actions Bar */}
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1.5rem', flexWrap: 'wrap', gap: '1rem' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.825rem', color: '#64748b' }}>
-          <span style={{ cursor: 'pointer', color: '#38bdf8' }} onClick={() => navigate('/dashboard')}>Dashboard</span>
-          <span>/</span>
-          <span style={{ cursor: 'pointer', color: '#38bdf8' }} onClick={() => navigate('/scans')}>Scans</span>
-          <span>/</span>
-          <span className="font-mono" style={{ color: 'var(--color-text-muted)' }}>{scanId.slice(0, 8)}…</span>
-        </div>
+    <PageShell maxWidth={1140}>
+      <PageHeader
+        icon={ShieldCheck}
+        title={artifact?.original_filename || 'Security Inspection Report'}
+        subtitle={`Scan ID: ${scan.id}`}
+        badge={<StatusBadge status={scan.status} />}
+        actions={
+          <>
+            <button type="button" className="btn btn-ghost" onClick={() => navigate('/scans')} style={{ fontSize: '0.8rem' }}>
+              <ArrowLeft size={14} /> Scans
+            </button>
+            <button type="button" id="btn-export-json" className="btn btn-secondary" disabled={exportingFormat !== null || scan.status !== 'COMPLETED'} onClick={() => handleExport('json')} style={{ fontSize: '0.8rem' }}>
+              <Download size={14} /> {exportingFormat === 'json' ? 'Exporting…' : 'JSON'}
+            </button>
+            <button type="button" id="btn-export-pdf" className="btn btn-secondary" disabled={exportingFormat !== null || scan.status !== 'COMPLETED'} onClick={() => handleExport('pdf')} style={{ fontSize: '0.8rem' }}>
+              <Download size={14} /> {exportingFormat === 'pdf' ? 'Compiling…' : 'PDF Report'}
+            </button>
+            {canMutate && artifact && artifact.status !== 'QUARANTINED' && (
+              <button type="button" id="btn-quarantine" className="btn btn-danger" onClick={() => navigate(`/quarantine?artifact=${scan.artifact_id}`)} style={{ fontSize: '0.8rem' }}>
+                <Lock size={14} /> Quarantine
+              </button>
+            )}
+            {canMutate && (
+              <button type="button" id="btn-delete-scan" className="btn btn-ghost" style={{ color: '#ef4444', fontSize: '0.8rem' }} onClick={() => setShowDeleteModal(true)}>
+                <Trash2 size={14} /> Delete
+              </button>
+            )}
+          </>
+        }
+      />
 
-        <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-          <button
-            id="btn-export-json"
-            className="btn btn-ghost"
-            disabled={exportingFormat !== null}
-            onClick={() => handleExport('json')}
-          >
-            <Download size={15} />
-            <span>{exportingFormat === 'json' ? 'Generating…' : 'JSON Report'}</span>
-          </button>
-
-          <button
-            id="btn-export-pdf"
-            className="btn btn-ghost"
-            disabled={exportingFormat !== null}
-            onClick={() => handleExport('pdf')}
-          >
-            <Download size={15} />
-            <span>{exportingFormat === 'pdf' ? 'Compiling…' : 'PDF Report'}</span>
-          </button>
-
-          {artifact?.status !== 'QUARANTINED' && (
-            <button
-              id="btn-quarantine"
-              className="btn btn-danger"
-              onClick={() => navigate(`/quarantine?artifact=${scan.artifact_id}`)}
-            >
-              <Lock size={15} />
-              <span>Quarantine Artifact</span>
+      {/* Failure Recovery Notice when scan did not complete */}
+      {scan.status === 'FAILED' && (
+        <div
+          className="alert-error"
+          style={{
+            marginBottom: '1.25rem',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: '0.75rem',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
+            <ShieldAlert size={18} />
+            <div>
+              <strong>Scan Failed:</strong>{' '}
+              <span>{scan.error_message || scan.progress_message || 'The static analysis pipeline terminated before completion.'}</span>
+            </div>
+          </div>
+          {canMutate && scan.artifact_id && (
+            <button type="button" className="btn btn-secondary" onClick={handleRerunScan} disabled={rerunning} style={{ fontSize: '0.76rem' }}>
+              <RefreshCw size={13} className={rerunning ? 'spin' : undefined} /> Re-run Scan
             </button>
           )}
-
-          <button
-            id="btn-delete-scan"
-            type="button"
-            className="btn btn-ghost"
-            style={{
-              color: '#ef4444',
-              border: '1px solid rgba(239, 68, 68, 0.3)',
-              background: 'rgba(239, 68, 68, 0.08)',
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '0.4rem',
-            }}
-            onClick={() => setShowDeleteModal(true)}
-            title="Permanently delete this scan and its stored files"
-          >
-            <Trash2 size={15} />
-            <span>Delete Scan</span>
-          </button>
         </div>
-      </div>
+      )}
 
-      {/* Header Info */}
-      <div style={{ marginBottom: '2rem' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-          <img
-            src="/logos/logo-shield.png"
-            alt="AISecGuard Shield"
-            style={{ width: 34, height: 34, objectFit: 'contain', flexShrink: 0 }}
-          />
-          <h1 style={{ fontSize: '1.75rem', fontWeight: 800, color: 'var(--color-text)' }}>
-            Inspection Report
-          </h1>
-          <span className={`badge badge-${(scan.status || '').toLowerCase()}`}>
-            {scan.status}
-          </span>
+      {exportError && (
+        <div className="alert-error" style={{ marginBottom: '1.15rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem' }}>
+          <span>Report export failed: {exportError}</span>
+          <button type="button" className="btn btn-ghost" style={{ fontSize: '0.74rem' }} onClick={() => setExportError('')}>Dismiss</button>
         </div>
-        <div className="font-mono" style={{ fontSize: '0.78rem', color: '#64748b', marginTop: '0.25rem' }}>
-          Scan UUID: {scan.id}
-        </div>
-      </div>
+      )}
 
-      {/* Top Metrics: Risk Score Gauge + Artifact Metadata */}
+      {/* Risk & Metadata Top Grid */}
       <div className="scan-detail-top-grid">
-        {/* Risk Score Circular Gauge */}
-        <div className="card" style={{
-          display: 'flex',
-          flexDirection: 'column',
-          alignItems: 'center',
-          justifyContent: 'center',
-          textAlign: 'center',
-          padding: '2rem',
-        }}>
-          <span style={{ fontSize: '0.75rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.08em', color: '#64748b', marginBottom: '1.25rem' }}>
-            Aggregated Threat Score
-          </span>
-
-          <div style={{
-            width: 130,
-            height: 130,
-            borderRadius: '50%',
-            border: `6px solid ${riskGaugeColor}`,
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'center',
-            justifyContent: 'center',
-            boxShadow: `0 0 35px ${riskGaugeColor}30`,
-            marginBottom: '1rem',
-          }}>
-            <span style={{ fontSize: '2.6rem', fontWeight: 900, color: riskGaugeColor, lineHeight: 1 }}>
-              {scan.risk_score}
-            </span>
-            <span style={{ fontSize: '0.7rem', color: '#64748b', fontWeight: 600 }}>/ 50 MAX</span>
+        <SectionPanel title="Risk Assessment" subtitle="Backend Risk Engine threat scoring">
+          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', textAlign: 'center', padding: '0.75rem 0' }}>
+            <div style={{ fontSize: '2.6rem', fontWeight: 900, color: 'var(--color-text)', lineHeight: 1 }} className="font-mono tabular-nums">
+              {scan.risk_score ?? 0}
+            </div>
+            <div style={{ fontSize: '0.72rem', fontWeight: 700, color: 'var(--color-text-muted)', textTransform: 'uppercase', marginTop: 4, marginBottom: '0.9rem' }}>
+              Weighted Points (Crit=10 · High=6 · Med=3 · Low=1)
+            </div>
+            <RiskBadge level={scan.risk_level} />
+            <p style={{ fontSize: '0.71rem', color: 'var(--color-text-muted)', marginTop: '0.85rem', lineHeight: 1.45, marginBottom: 0 }}>
+              Calculated by the server-side Risk Engine from heuristic severity indicators, not proof of exploitability.
+            </p>
           </div>
+        </SectionPanel>
 
-          <span className={`badge badge-${(scan.risk_level || 'info').toLowerCase()}`} style={{ fontSize: '0.8rem', padding: '0.35rem 0.85rem' }}>
-            {scan.risk_level} RISK TIER
-          </span>
-        </div>
-
-        {/* Artifact & Scan Properties Grid */}
-        <div className="card">
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1rem' }}>
-            <span style={{ fontSize: '0.75rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.08em', color: '#64748b' }}>
-              Artifact Metadata & Provenance
-            </span>
-            {artifact && (
-              <span className={`badge badge-${(artifact.status || '').toLowerCase()}`}>
-                Status: {artifact.status}
-              </span>
-            )}
-          </div>
-
-          {artifact && (
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.875rem 1.5rem', fontSize: '0.85rem' }}>
+        <SectionPanel title="Artifact Metadata & Finding Breakdown" subtitle="Cryptographic fingerprint, timing, and severity distribution">
+          {artifact ? (
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 160px), 1fr))', gap: '0.85rem', fontSize: '0.82rem' }}>
               <div>
-                <span style={{ color: '#64748b', display: 'block', fontSize: '0.75rem' }}>Original Filename</span>
-                <span style={{ fontWeight: 600, color: 'var(--color-text)' }}>{artifact.original_filename}</span>
+                <div style={{ fontSize: '0.72rem', color: 'var(--color-text-muted)' }}>Artifact Type</div>
+                <div style={{ marginTop: 4 }}><TypeBadge type={artifact.artifact_type} /></div>
               </div>
               <div>
-                <span style={{ color: '#64748b', display: 'block', fontSize: '0.75rem' }}>Artifact Classification</span>
-                <span style={{ fontWeight: 600, color: 'var(--color-text)' }}>{artifact.artifact_type}</span>
+                <div style={{ fontSize: '0.72rem', color: 'var(--color-text-muted)' }}>Lifecycle Status</div>
+                <div style={{ marginTop: 4 }}><StatusBadge status={artifact.status} /></div>
               </div>
               <div>
-                <span style={{ color: '#64748b', display: 'block', fontSize: '0.75rem' }}>File Payload Size</span>
-                <span style={{ fontWeight: 600, color: 'var(--color-text)' }}>{(artifact.file_size / 1024).toFixed(1)} KB</span>
+                <div style={{ fontSize: '0.72rem', color: 'var(--color-text-muted)' }}>Payload Size</div>
+                <div style={{ fontWeight: 600, marginTop: 4 }}>{formatBytes(artifact.file_size)}</div>
               </div>
               <div>
-                <span style={{ color: '#64748b', display: 'block', fontSize: '0.75rem' }}>Uploaded Timestamp</span>
-                <span style={{ fontWeight: 500, color: 'var(--color-text-muted)' }}>{new Date(artifact.uploaded_at).toLocaleString()}</span>
+                <div style={{ fontSize: '0.72rem', color: 'var(--color-text-muted)' }}>Completed At</div>
+                <div style={{ fontWeight: 600, marginTop: 4 }}>{formatDateTime(scan.completed_at)}</div>
               </div>
-
-              {/* SHA-256 with Copy Action */}
-              <div style={{ gridColumn: '1 / -1', background: 'var(--color-code-bg)', padding: '0.65rem 0.875rem', borderRadius: 8, border: '1px solid var(--color-border)' }}>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.25rem' }}>
-                  <span style={{ fontSize: '0.72rem', color: '#64748b', fontWeight: 700 }}>CRYPTOGRAPHIC SHA-256 HASH</span>
+              <div style={{ gridColumn: '1 / -1' }}>
+                <div style={{ fontSize: '0.72rem', color: 'var(--color-text-muted)', marginBottom: 4 }}>SHA-256 Digest</div>
+                <CopyHashButton value={artifact.sha256} truncateLen={0} />
+              </div>
+              <div style={{ gridColumn: '1 / -1', paddingTop: '0.55rem', borderTop: '1px solid var(--color-border)', display: 'flex', flexWrap: 'wrap', gap: '0.45rem', alignItems: 'center' }}>
+                <span style={{ fontSize: '0.7rem', fontWeight: 700, color: 'var(--color-text-muted)', textTransform: 'uppercase', marginRight: 4 }}>
+                  Total ({findings.length}):
+                </span>
+                {SEVERITY_ORDER.map((sev) => (
                   <button
+                    key={sev}
                     type="button"
-                    onClick={handleCopyHash}
-                    style={{
-                      background: 'transparent',
-                      border: 'none',
-                      color: copiedHash ? '#34d399' : '#60a5fa',
-                      fontSize: '0.72rem',
-                      cursor: 'pointer',
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: '0.25rem',
-                    }}
+                    onClick={() => setSeverityFilter((curr) => (curr === sev ? 'ALL' : sev))}
+                    className={`asg-pill ${severityFilter === sev ? 'asg-pill--active' : ''}`}
+                    style={{ fontSize: '0.7rem', padding: '0.2rem 0.55rem' }}
                   >
-                    {copiedHash ? <Check size={13} /> : <Copy size={13} />}
-                    <span>{copiedHash ? 'Copied!' : 'Copy'}</span>
+                    {sev === 'INFORMATIONAL' ? 'INFO' : sev}: {severityCounts[sev] || 0}
                   </button>
-                </div>
-                <div className="font-mono" style={{ fontSize: '0.75rem', color: '#93c5fd', wordBreak: 'break-all' }}>
-                  {artifact.sha256}
-                </div>
+                ))}
               </div>
             </div>
+          ) : (
+            <div style={{ fontSize: '0.82rem', color: 'var(--color-text-muted)' }}>Loading artifact details…</div>
           )}
-
-          <div style={{ borderTop: '1px solid var(--color-border)', marginTop: '1.25rem', paddingTop: '1rem', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.875rem' }}>
-            <div>
-              <span style={{ color: '#64748b', display: 'block', fontSize: '0.75rem' }}>Scan Engine Type</span>
-              <span style={{ fontWeight: 600, color: 'var(--color-text)' }}>{scan.scan_type}</span>
-            </div>
-            <div>
-              <span style={{ color: '#64748b', display: 'block', fontSize: '0.75rem' }}>Completed At</span>
-              <span style={{ fontWeight: 500, color: 'var(--color-text-muted)' }}>
-                {scan.completed_at ? new Date(scan.completed_at).toLocaleString() : 'In Progress'}
-              </span>
-            </div>
-          </div>
-        </div>
+        </SectionPanel>
       </div>
 
-      {/* Supply chain: signature, lineage, compliance, documents */}
+      {/* Supply Chain Panel (Signature, Lineage, EU AI Act Compliance, ML-BOM) */}
       <SupplyChainPanel
         artifact={artifact}
         scan={scan}
-        onChanged={() => artifactsApi.get(scan.artifact_id).then(res => setArtifact(res.data)).catch(() => {})}
+        onChanged={() => artifactsApi.get(scan.artifact_id).then((res) => setArtifact(res.data)).catch(() => {})}
       />
 
-      {/* Security Findings Accordion List */}
-      <div className="card">
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1.25rem', flexWrap: 'wrap', gap: '0.75rem' }}>
-          <div>
-            <h2 style={{ fontSize: '1.1rem', fontWeight: 700, color: 'var(--color-text)' }}>
-              Identified Security Findings
-            </h2>
-            <p style={{ fontSize: '0.78rem', color: '#64748b', marginTop: '0.125rem' }}>
-              {findings.length} total anomalies flagged during heuristic parsing
-            </p>
-          </div>
-
-          <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
-            {SEVERITY_ORDER.map(sev => {
-              const count = findings.filter(f => f.severity === sev).length;
-              if (!count) return null;
-              const cfg = SEV_CONFIG[sev];
-              return (
-                <span key={sev} className={`badge ${cfg.badgeCls}`}>
-                  {sev} · {count}
-                </span>
-              );
+      {/* Findings List */}
+      <SectionPanel
+        title={`Security Findings (${findings.length})`}
+        subtitle="Expand any finding to inspect static evidence and prescribed mitigation"
+        action={
+          <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
+            {SEVERITY_ORDER.map((sev) => {
+              const count = findings.filter((f) => f.severity === sev).length;
+              return count > 0 ? <SeverityBadge key={sev} level={sev} compact /> : null;
             })}
           </div>
-        </div>
-
-        {sortedFindings.length > 0 ? (
-          <div>
-            {sortedFindings.map(f => (
-              <FindingAccordionItem key={f.id} finding={f} />
-            ))}
-          </div>
+        }
+      >
+        {sortedFindings.length === 0 ? (
+          <EmptyState
+            icon={ShieldCheck}
+            title="Zero Findings Detected"
+            description="Static analysis did not identify anomalies in this artifact. Static analysis indicators do not guarantee absence of all threats."
+            tone="#10b981"
+          />
         ) : (
-          <div style={{ textAlign: 'center', padding: '3rem 1.5rem', color: '#64748b' }}>
-            <ShieldCheck size={40} style={{ color: '#10b981', margin: '0 auto 0.75rem', opacity: 0.8 }} />
-            <p style={{ fontWeight: 600, color: '#34d399' }}>Zero Threats Detected</p>
-            <p style={{ fontSize: '0.825rem', color: '#94a3b8', marginTop: '0.25rem' }}>
-              The artifact satisfies all static heuristics and baseline integrity verifications.
-            </p>
-          </div>
-        )}
-      </div>
-
-      {/* ── Delete Confirmation Modal ── */}
-      {showDeleteModal && (
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            background: 'rgba(5, 8, 16, 0.7)',
-            backdropFilter: 'blur(8px)',
-            WebkitBackdropFilter: 'blur(8px)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 1000,
-            padding: '1.5rem',
-          }}
-        >
-          <div
-            className="card fade-in"
-            style={{
-              width: '100%',
-              maxWidth: 440,
-              position: 'relative',
-              background: 'var(--color-surface)',
-              border: '1px solid var(--color-border)',
-              borderRadius: 18,
-              boxShadow: '0 20px 40px rgba(0, 0, 0, 0.4)',
-              padding: '1.75rem',
-            }}
-          >
-            <button
-              type="button"
-              onClick={() => setShowDeleteModal(false)}
-              style={{
-                position: 'absolute',
-                top: '1.25rem',
-                right: '1.25rem',
-                background: 'transparent',
-                border: 'none',
-                color: 'var(--color-text-muted)',
-                cursor: 'pointer',
-                padding: 4,
+          <>
+            <PaginationControl
+              currentPage={safeFindingsPage}
+              totalItems={sortedFindings.length}
+              pageSize={findingsPageSize}
+              onPageChange={setFindingsPage}
+              onPageSizeChange={(sz) => {
+                setFindingsPageSize(sz);
+                setFindingsPage(1);
               }}
-            >
-              <X size={18} />
-            </button>
+              itemLabel="findings"
+              position="top"
+              style={{ marginBottom: '0.85rem', borderRadius: 8, border: '1px solid var(--color-border)' }}
+            />
+            {paginatedScanFindings.map((f, idx) => (
+              <FindingAccordionItem
+                key={f.id}
+                finding={f}
+                rowNumber={(safeFindingsPage - 1) * findingsPageSize + idx + 1}
+                onInvestigate={(fid) => navigate(`/investigations/${fid}`)}
+              />
+            ))}
+            <PaginationControl
+              currentPage={safeFindingsPage}
+              totalItems={sortedFindings.length}
+              pageSize={findingsPageSize}
+              onPageChange={setFindingsPage}
+              itemLabel="findings"
+              position="bottom"
+              style={{ marginTop: '0.5rem', borderRadius: 8, border: '1px solid var(--color-border)' }}
+            />
+          </>
+        )}
+      </SectionPanel>
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginBottom: '1rem' }}>
-              <div
-                style={{
-                  width: 40,
-                  height: 40,
-                  borderRadius: 10,
-                  background: 'rgba(239, 68, 68, 0.12)',
-                  color: '#ef4444',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  border: '1px solid rgba(239, 68, 68, 0.3)',
-                }}
-              >
-                <Trash2 size={20} />
-              </div>
-              <div>
-                <h2 style={{ fontSize: '1.15rem', fontWeight: 800, color: 'var(--color-text)', margin: 0 }}>
-                  Delete Scan &amp; File
-                </h2>
-                <div style={{ fontSize: '0.74rem', color: 'var(--color-text-muted)' }}>Permanently remove this evaluation</div>
-              </div>
-            </div>
-
-            <p style={{ fontSize: '0.85rem', color: 'var(--color-text-muted)', lineHeight: 1.5, marginBottom: '1.25rem' }}>
-              Are you sure you want to permanently delete this scan and its stored artifact file{' '}
-              <strong style={{ color: 'var(--color-text)' }}>
-                {artifact?.original_filename || scan.artifact_name || scanId.slice(0, 8)}
-              </strong>
-              ? This action cannot be undone.
-            </p>
-
-            <div style={{ display: 'flex', gap: '0.75rem', justifyContent: 'flex-end' }}>
-              <button
-                type="button"
-                className="btn btn-ghost"
-                disabled={deleting}
-                onClick={() => setShowDeleteModal(false)}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={deleting}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '0.45rem',
-                  fontSize: '0.85rem',
-                  fontWeight: 700,
-                  padding: '0.5rem 1.1rem',
-                  borderRadius: 10,
-                  color: '#ffffff',
-                  background: 'linear-gradient(135deg, #ef4444 0%, #dc2626 100%)',
-                  border: 'none',
-                  cursor: deleting ? 'not-allowed' : 'pointer',
-                  opacity: deleting ? 0.7 : 1,
-                  boxShadow: '0 4px 14px rgba(239, 68, 68, 0.4)',
-                }}
-                onClick={handleDelete}
-              >
-                {deleting ? (
-                  <>
-                    <span className="spinner" style={{ width: 14, height: 14 }} />
-                    <span>Deleting…</span>
-                  </>
-                ) : (
-                  <>
-                    <Trash2 size={14} />
-                    <span>Delete Permanently</span>
-                  </>
-                )}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-    </div>
+      <ConfirmModal
+        open={showDeleteModal}
+        title="Delete Scan & Artifact"
+        subtitle="Permanently removes this scan record and stored file."
+        danger
+        busy={deleting}
+        confirmLabel="Delete Permanently"
+        onClose={() => setShowDeleteModal(false)}
+        onConfirm={handleDelete}
+      >
+        <p style={{ fontSize: '0.84rem', color: 'var(--color-text-muted)' }}>
+          Remove scan <span className="font-mono">{scanId.slice(0, 8)}</span> permanently?
+        </p>
+      </ConfirmModal>
+    </PageShell>
   );
 }

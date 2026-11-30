@@ -48,6 +48,17 @@ class Finding(Base):
 
     # Relationship
     scan: Mapped["Scan"] = relationship("Scan", back_populates="findings")
+    investigation: Mapped["FindingInvestigation | None"] = relationship(
+        "FindingInvestigation",
+        back_populates="finding",
+        uselist=False,
+        cascade="all, delete-orphan",
+    )
+
+    @property
+    def investigation_status(self) -> str:
+        """Expose current investigation workflow status cleanly on Finding responses."""
+        return self.investigation.status if self.investigation else "OPEN"
 
     def __repr__(self) -> str:
         return (

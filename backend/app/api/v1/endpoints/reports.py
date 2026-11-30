@@ -13,17 +13,25 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from fastapi.responses import JSONResponse
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 from sqlalchemy import select, func
 
 from app.db.session import get_db
+from app.core.dependencies import (
+    LOCAL_ANALYST_ID,
+    assert_resource_access,
+    get_current_user,
+)
+from app.models.enums import UserRole
 from app.models.scan import Scan
 from app.models.finding import Finding
 from app.models.artifact import Artifact
+from app.models.user import User
 from app.models.provenance import ProvenanceRecord
 from app.models.signature import ArtifactSignature
 from app.models.quarantine_event import QuarantineEvent
 from app.services.pdf_report_generator import generate_security_scan_pdf, _derive_security_impact
+from app.utils.datetime_utils import utc_isoformat
 
 router = APIRouter()
 
@@ -83,7 +91,7 @@ def _build_report_dict(scan: Scan, artifact: Artifact, findings: list, db: Optio
                     "algorithm": sig.algorithm,
                     "key_id": sig.key_id,
                     "signed_by": sig.signed_by,
-                    "signed_at": sig.signed_at.isoformat() if sig.signed_at else None,
+                    "signed_at": utc_isoformat(sig.signed_at),
                 }
         except Exception:
             pass
@@ -99,14 +107,14 @@ def _build_report_dict(scan: Scan, artifact: Artifact, findings: list, db: Optio
                     "is_quarantined": True,
                     "action": quar.action,
                     "reason": quar.reason,
-                    "timestamp": quar.timestamp.isoformat() if quar.timestamp else None,
+                    "timestamp": utc_isoformat(quar.timestamp),
                     "actor_email": quar.actor_email,
                 }
         except Exception:
             pass
 
     return {
-        "report_generated_at": datetime.now(timezone.utc).isoformat(),
+        "report_generated_at": utc_isoformat(datetime.now(timezone.utc)),
         "schema_version": "3.0",
         "artifact": {
             "id": str(artifact.id),
@@ -114,7 +122,7 @@ def _build_report_dict(scan: Scan, artifact: Artifact, findings: list, db: Optio
             "artifact_type": _normalize_enum_val(artifact.artifact_type),
             "file_size_bytes": artifact.file_size,
             "sha256": artifact.sha256,
-            "uploaded_at": artifact.uploaded_at.isoformat() if artifact.uploaded_at else None,
+            "uploaded_at": utc_isoformat(artifact.uploaded_at),
         },
         "scan": {
             "id": str(scan.id),
@@ -122,8 +130,8 @@ def _build_report_dict(scan: Scan, artifact: Artifact, findings: list, db: Optio
             "status": _normalize_enum_val(scan.status),
             "risk_level": _normalize_enum_val(scan.risk_level),
             "risk_score": scan.risk_score,
-            "started_at": scan.started_at.isoformat() if scan.started_at else None,
-            "completed_at": scan.completed_at.isoformat() if scan.completed_at else None,
+            "started_at": utc_isoformat(scan.started_at),
+            "completed_at": utc_isoformat(scan.completed_at),
             "duration_seconds": round(duration_seconds, 3) if duration_seconds is not None else None,
         },
         "provenance": provenance_data,
@@ -157,6 +165,8 @@ def _build_report_dict(scan: Scan, artifact: Artifact, findings: list, db: Optio
                 "recommendation": f.recommendation,
                 "impact": _derive_security_impact(f.rule_id or "", _normalize_enum_val(f.severity).upper()),
                 "component": artifact.original_filename,
+                "investigation_status": f.investigation_status,
+                "remediation_status": f.investigation.remediation_status if f.investigation else "NOT_STARTED",
             }
             for f in findings
         ],
@@ -209,6 +219,7 @@ def _generate_pdf(report: dict) -> bytes:
 def download_report(
     scan_id: str,
     format: Optional[str] = Query(default="json", description="Report format: 'json' or 'pdf'"),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     """
@@ -225,6 +236,7 @@ def download_report(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Scan not found: {scan_id}",
         )
+    assert_resource_access(current_user, scan.user_id, action="view")
 
     if scan.status != "COMPLETED":
         raise HTTPException(
@@ -240,7 +252,10 @@ def download_report(
         )
 
     findings = db.execute(
-        select(Finding).where(Finding.scan_id == scan_id).order_by(Finding.severity.desc())
+        select(Finding)
+        .options(joinedload(Finding.investigation))
+        .where(Finding.scan_id == scan_id)
+        .order_by(Finding.severity.desc())
     ).scalars().all()
 
     report = _build_report_dict(scan, artifact, list(findings), db=db)
@@ -262,6 +277,19 @@ def download_report(
     )
 
 
+@router.get(
+    "/{scan_id}/report/pdf",
+    summary="Export PDF remediation report (SRS alias)",
+)
+def get_scan_report_pdf(
+    scan_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Direct PDF remediation report export alias for SRS compliance."""
+    return download_report(scan_id=scan_id, format="pdf", current_user=current_user, db=db)
+
+
 # ---------------------------------------------------------------------------
 # Reports List Router (for Security Reports page)
 # ---------------------------------------------------------------------------
@@ -277,6 +305,7 @@ def list_reports(
     skip: int = Query(0, ge=0),
     limit: int = Query(50, ge=1, le=200),
     risk_level: Optional[str] = Query(None, description="Filter by risk level"),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     """
@@ -288,16 +317,20 @@ def list_reports(
         .join(Artifact, Scan.artifact_id == Artifact.id)
         .where(Scan.status == "COMPLETED")
     )
+    count_stmt = select(func.count(Scan.id)).where(Scan.status == "COMPLETED")
+    privileged_roles = {UserRole.ADMIN.value, UserRole.SUPER_ADMIN.value, UserRole.AUDITOR.value}
+    if current_user and current_user.id != LOCAL_ANALYST_ID and current_user.role not in privileged_roles:
+        stmt = stmt.where(Scan.user_id == current_user.id)
+        count_stmt = count_stmt.where(Scan.user_id == current_user.id)
 
     if risk_level:
         stmt = stmt.where(Scan.risk_level == risk_level.upper())
+        count_stmt = count_stmt.where(Scan.risk_level == risk_level.upper())
 
     stmt = stmt.order_by(Scan.completed_at.desc().nullslast())
 
     results = db.execute(stmt.offset(skip).limit(limit)).all()
-    total_count = db.scalar(
-        select(func.count(Scan.id)).where(Scan.status == "COMPLETED")
-    ) or 0
+    total_count = db.scalar(count_stmt) or 0
 
     reports_data = []
     for scan_obj, art_obj in results:
@@ -318,7 +351,7 @@ def list_reports(
             "sha256": art_obj.sha256,
             "risk_level": _normalize_enum_val(scan_obj.risk_level),
             "risk_score": scan_obj.risk_score or 0,
-            "completed_at": scan_obj.completed_at.isoformat() if scan_obj.completed_at else None,
+            "completed_at": utc_isoformat(scan_obj.completed_at),
             "findings_count": sum(sev_map.values()),
             "critical_count": sev_map.get("CRITICAL", 0),
             "high_count": sev_map.get("HIGH", 0),

@@ -153,12 +153,15 @@ def test_scanners_importable_with_backend_only_on_path(tmp_path):
 # ---------------------------------------------------------------------------
 
 def _upload_and_scan(client: TestClient, filename: str, content: bytes) -> dict:
+    from tests.supply_chain_helpers import auth_headers
+    hdr = auth_headers(client)
     up = client.post(
         "/api/v1/artifacts/upload",
         files={"file": (filename, io.BytesIO(content), "application/octet-stream")},
+        headers=hdr,
     )
     assert up.status_code == 201, up.text
-    scan = client.post("/api/v1/scans", json={"artifact_id": up.json()["id"]})
+    scan = client.post("/api/v1/scans", json={"artifact_id": up.json()["id"]}, headers=hdr)
     assert scan.status_code == 201, scan.text
     return scan.json()
 

@@ -8,11 +8,19 @@ GET /api/v1/findings/{id}    — get a single finding
 
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 from sqlalchemy import select, func, desc
 
 from app.db.session import get_db
+from app.core.dependencies import (
+    LOCAL_ANALYST_ID,
+    assert_resource_access,
+    get_current_user,
+)
+from app.models.enums import UserRole
 from app.models.finding import Finding
+from app.models.scan import Scan
+from app.models.user import User
 from app.schemas.scan import FindingResponse, FindingListResponse
 
 router = APIRouter()
@@ -30,10 +38,14 @@ def list_findings(
     finding_type: Optional[str] = Query(None, description="Filter by finding type"),
     search: Optional[str] = Query(None, description="Search title, rule_id, or description"),
     scan_id: Optional[str] = Query(None, description="Filter by scan ID"),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     """Return a paginated list of all security findings with optional filters."""
     stmt = select(Finding)
+    privileged_roles = {UserRole.ADMIN.value, UserRole.SUPER_ADMIN.value, UserRole.AUDITOR.value}
+    if current_user and current_user.id != LOCAL_ANALYST_ID and current_user.role not in privileged_roles:
+        stmt = stmt.where(Finding.scan_id.in_(select(Scan.id).where(Scan.user_id == current_user.id)))
 
     if severity:
         stmt = stmt.where(Finding.severity == severity.upper())
@@ -53,7 +65,7 @@ def list_findings(
     total = db.scalar(count_stmt) or 0
 
     findings = db.execute(
-        stmt.offset(skip).limit(limit).order_by(desc(Finding.created_at))
+        stmt.options(joinedload(Finding.investigation)).offset(skip).limit(limit).order_by(desc(Finding.created_at))
     ).scalars().all()
     return FindingListResponse(total=total, findings=list(findings))
 
@@ -65,13 +77,18 @@ def list_findings(
 )
 def get_finding(
     finding_id: str,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     """Retrieve a single security finding by its UUID."""
-    finding = db.get(Finding, finding_id)
+    finding = db.execute(
+        select(Finding).options(joinedload(Finding.investigation)).where(Finding.id == finding_id)
+    ).scalar_one_or_none()
     if finding is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Finding not found: {finding_id}",
         )
+    scan = db.get(Scan, finding.scan_id) if finding.scan_id else None
+    assert_resource_access(current_user, scan.user_id if scan else None, action="view")
     return finding

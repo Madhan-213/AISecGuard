@@ -3,9 +3,9 @@ AISecGuard — Artifact Pydantic Schemas
 Week 3: Request/response models for artifact API endpoints.
 """
 
-from datetime import datetime
 from pydantic import BaseModel, ConfigDict
 from app.models.enums import ArtifactType, ArtifactStatus
+from app.utils.datetime_utils import UtcDatetime
 
 
 class ArtifactResponse(BaseModel):
@@ -20,7 +20,7 @@ class ArtifactResponse(BaseModel):
     file_extension: str
     sha256: str
     status: ArtifactStatus
-    uploaded_at: datetime
+    uploaded_at: UtcDatetime
     user_id: str | None = None
 
 

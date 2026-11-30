@@ -56,16 +56,18 @@ export default function LoginPage() {
     setError('');
     setLoading(true);
     try {
-      await login(email, password);
+      await login(email, password, rememberMe);
       const destination = location.state?.from?.pathname || '/dashboard';
       navigate(destination);
     } catch (err) {
-      const detail = err.response?.data?.detail;
-      setError(
-        typeof detail === 'string'
-          ? detail
-          : 'Invalid email or password. Please verify your credentials.'
-      );
+      const msg = !err.response
+        ? 'Unable to reach AISecGuard server. Please verify the backend is running.'
+        : Array.isArray(err.response?.data?.detail)
+          ? err.response.data.detail.map((d) => d.msg).join('; ')
+          : typeof err.response?.data?.detail === 'string'
+            ? err.response.data.detail
+            : 'Invalid email or password. Please verify your credentials.';
+      setError(msg);
     } finally {
       setLoading(false);
     }

@@ -3,7 +3,7 @@
  * Point-in-time database snapshots, cryptographic integrity validation (SHA-256), and Super-Admin restore workflows.
  */
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import {
   Database,
   RefreshCw,
@@ -21,6 +21,8 @@ import {
 import { adminBackupsApi, adminErrorMessage } from '../api/adminClient';
 import { useAdminAuth } from '../context/AdminAuthContext';
 import { useToast } from '../../context/ToastContext';
+import PaginationControl from '../../components/PaginationControl';
+import { formatDateTime } from '../../utils/dateTime';
 
 export default function AdminBackupsPage() {
   const toast = useToast();
@@ -31,6 +33,13 @@ export default function AdminBackupsPage() {
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState(null);
   const [copiedHash, setCopiedHash] = useState(null);
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
+
+  const paginatedBackups = useMemo(() => {
+    const start = (currentPage - 1) * pageSize;
+    return backups.slice(start, start + pageSize);
+  }, [backups, currentPage, pageSize]);
 
   // Restore Modal State
   const [selectedBackup, setSelectedBackup] = useState(null);
@@ -209,10 +218,24 @@ export default function AdminBackupsPage() {
             </span>
           </div>
 
+          <PaginationControl
+            currentPage={currentPage}
+            totalItems={backups.length}
+            pageSize={pageSize}
+            onPageChange={setCurrentPage}
+            onPageSizeChange={(sz) => {
+              setPageSize(sz);
+              setCurrentPage(1);
+            }}
+            itemLabel="snapshots"
+            position="top"
+          />
+
           <div style={{ overflowX: 'auto' }}>
             <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.82rem' }}>
               <thead>
                 <tr style={{ borderBottom: '1px solid var(--color-border)', background: 'rgba(255, 255, 255, 0.02)', color: 'var(--color-text-muted)' }}>
+                  <th style={{ padding: '0.85rem 1rem', fontWeight: 600, width: 46 }}>#</th>
                   <th style={{ padding: '0.85rem 1rem', fontWeight: 600 }}>Filename</th>
                   <th style={{ padding: '0.85rem 1rem', fontWeight: 600 }}>Size</th>
                   <th style={{ padding: '0.85rem 1rem', fontWeight: 600 }}>Status</th>
@@ -223,8 +246,11 @@ export default function AdminBackupsPage() {
                 </tr>
               </thead>
               <tbody>
-                {backups.map((b) => (
+                {paginatedBackups.map((b, idx) => (
                   <tr key={b.id} style={{ borderBottom: '1px solid var(--color-border)' }} className="table-row-hover">
+                    <td style={{ padding: '0.85rem 1rem', fontFamily: 'monospace', fontSize: '0.75rem', fontWeight: 700, color: 'var(--color-text-muted)' }}>
+                      {(currentPage - 1) * pageSize + idx + 1}
+                    </td>
                     <td style={{ padding: '0.85rem 1rem', fontWeight: 600, color: 'var(--color-text)' }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
                         <FileText size={15} color="#0ea5e9" />
@@ -270,7 +296,7 @@ export default function AdminBackupsPage() {
                     </td>
 
                     <td style={{ padding: '0.85rem 1rem', color: 'var(--color-text-muted)' }}>
-                      {b.created_at ? new Date(b.created_at).toLocaleString() : 'N/A'}
+                      {b.created_at ? formatDateTime(b.created_at, { includeSeconds: true }) : 'N/A'}
                     </td>
 
                     <td style={{ padding: '0.85rem 1rem', color: 'var(--color-text-muted)', fontSize: '0.78rem' }}>
@@ -299,6 +325,14 @@ export default function AdminBackupsPage() {
               </tbody>
             </table>
           </div>
+          <PaginationControl
+            currentPage={currentPage}
+            totalItems={backups.length}
+            pageSize={pageSize}
+            onPageChange={setCurrentPage}
+            itemLabel="snapshots"
+            position="bottom"
+          />
         </div>
       )}
 

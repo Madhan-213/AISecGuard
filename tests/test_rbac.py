@@ -92,8 +92,8 @@ def test_analyst_permissions(client):
     admin_hdr = register_and_get_token(client, "admin_for_analyst_test@example.com", "ADMIN")
 
     # Upload and scan artifact
-    art = upload(client, "analyst_model.pkl", SAFE_PICKLE)
-    scan(client, art["id"])
+    art = upload(client, "analyst_model.pkl", SAFE_PICKLE, headers=analyst_hdr)
+    scan(client, art["id"], headers=analyst_hdr)
 
     # 1. Analyst CAN sign
     sign_resp = client.post(f"/api/v1/artifacts/{art['id']}/sign", headers=analyst_hdr)
@@ -105,8 +105,8 @@ def test_analyst_permissions(client):
     assert "Insufficient permissions" in rotate_resp.json()["detail"]
 
     # 3. Analyst CAN quarantine and release
-    art2 = upload(client, "quarantine_target.pkl", SAFE_PICKLE)
-    scan(client, art2["id"])
+    art2 = upload(client, "quarantine_target.pkl", SAFE_PICKLE, headers=analyst_hdr)
+    scan(client, art2["id"], headers=analyst_hdr)
 
     quar_resp = client.post(
         f"/api/v1/artifacts/{art2['id']}/quarantine",
@@ -125,7 +125,7 @@ def test_analyst_permissions(client):
     assert rel_resp.json()["action"] == "RELEASE"
 
     # 4. Analyst CAN create lineage link (model -> model is FINE_TUNED_FROM)
-    art_child = upload(client, "child.pkl", SAFE_PICKLE)
+    art_child = upload(client, "child.pkl", SAFE_PICKLE, headers=analyst_hdr)
     link_resp = client.post(
         "/api/v1/lineage",
         json={"parent_id": art["id"], "child_id": art_child["id"], "relation": LineageRelation.FINE_TUNED_FROM.value},

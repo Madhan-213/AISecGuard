@@ -1,61 +1,147 @@
 /**
- * AISecGuard — Dataset Analysis Page
- * Security and integrity analysis for AI training and evaluation datasets (CSV, JSON, Parquet).
+ * AISecGuard — Dataset Security Analysis Workspace
+ * Visualizes real dataset findings and scanner-extracted statistics (missing rates,
+ * outlier Z-scores, duplicate concentration, label skew, formula payloads).
  */
 
-import { useState, useEffect, useMemo } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
+import {
+  AlertTriangle,
   Database,
+  Eye,
+  Play,
+  RefreshCw,
   Search,
   ShieldAlert,
-  CheckCircle2,
-  AlertTriangle,
-  Play,
-  FileSpreadsheet,
-  Binary,
-  Layers,
-  Sparkles,
+  UploadCloud,
 } from 'lucide-react';
-import { artifactsApi, scansApi, apiErrorMessage } from '../api/client';
+import { apiErrorMessage, artifactsApi, findingsApi, scansApi, systemApi } from '../api/client';
+import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
+import PaginationControl from '../components/PaginationControl';
+import {
+  CopyHashButton,
+  EmptyState,
+  ErrorState,
+  KpiCard,
+  LoadingState,
+  PageHeader,
+  PageShell,
+  RiskBadge,
+  SectionPanel,
+  SeverityBadge,
+  StaticAnalysisBanner,
+  StatusBadge,
+  formatBytes,
+} from '../components/ui/AnalystUI';
+
+function parseDatasetMetricsFromFindings(findings) {
+  const missingCols = [];
+  const labelCols = [];
+  const outlierCols = [];
+  let duplicateInfo = null;
+
+  for (const f of findings) {
+    const ev = f.evidence || '';
+    const rule = f.rule_id || '';
+
+    if (rule === 'DATA-009' || rule === 'DATA-010') {
+      const m = ev.match(/Column '([^']+)':\s*([\d.]+)%/i);
+      if (m) missingCols.push({ column: m[1], missingPct: parseFloat(m[2]) });
+    }
+    if (rule === 'DATA-007') {
+      for (const line of ev.split('\n')) {
+        const m = line.match(/Column '([^']+)':\s*max z-score=([\d.]+)/i);
+        if (m) outlierCols.push({ column: m[1], maxZ: parseFloat(m[2]) });
+      }
+    }
+    if (rule === 'DATA-008') {
+      const m = ev.match(/Duplicate rows:\s*(\d+)\s*\/\s*(\d+)\s*\(([\d.]+)%\)/i);
+      if (m) duplicateInfo = { count: Number(m[1]), total: Number(m[2]), pct: parseFloat(m[3]) };
+    }
+    if (rule === 'DATA-011') {
+      const colMatch = ev.match(/Column '([^']+)' distribution:\s*(.+)/i);
+      if (colMatch) {
+        const pairs = colMatch[2].split(',').map((part) => {
+          const [cls, pctStr] = part.trim().split('=');
+          return { label: `${colMatch[1]}:${cls}`, pct: parseFloat((pctStr || '0').replace('%', '')) };
+        });
+        labelCols.push(...pairs.filter((p) => !Number.isNaN(p.pct)));
+      }
+    }
+  }
+  return { missingCols, outlierCols, duplicateInfo, labelCols };
+}
 
 export default function DatasetAnalysisPage() {
   const navigate = useNavigate();
   const toast = useToast();
+  const { user } = useAuth();
+  const canScan = user?.role !== 'AUDITOR';
 
   const [datasets, setDatasets] = useState([]);
+  const [scansByArtifact, setScansByArtifact] = useState({});
+  const [datasetFindings, setDatasetFindings] = useState([]);
+  const [formats, setFormats] = useState(['.csv', '.json', '.parquet', '.jsonl']);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
+  const [error, setError] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
+  const [dsPage, setDsPage] = useState(1);
+  const [dsPageSize, setDsPageSize] = useState(10);
+  const [fPage, setFPage] = useState(1);
+  const [fPageSize, setFPageSize] = useState(10);
 
-  const fetchDatasets = async () => {
+  const loadData = useCallback(async () => {
+    setLoading(true);
+    setError('');
     try {
-      setLoading(true);
-      setError(null);
-      const res = await artifactsApi.list({ limit: 100 });
-      const allArts = res.data?.artifacts || [];
-      const dsArts = allArts.filter(
-        (a) => (a.artifact_type || '').toUpperCase() === 'DATASET' ||
-               ['.csv', '.json', '.tsv', '.parquet'].some((ext) =>
-                 a.original_filename?.toLowerCase().endsWith(ext)
-               )
+      const [artRes, scanRes, findRes, sysRes] = await Promise.all([
+        artifactsApi.list({ artifact_type: 'DATASET', limit: 200 }),
+        scansApi.list({ scan_type: 'DATASET', limit: 200 }),
+        findingsApi.list({ limit: 250 }),
+        systemApi.info().catch(() => null),
+      ]);
+
+      setDatasets(artRes.data?.artifacts || []);
+      const scanMap = {};
+      for (const s of scanRes.data?.scans || []) {
+        if (!scanMap[s.artifact_id]) scanMap[s.artifact_id] = s;
+      }
+      setScansByArtifact(scanMap);
+
+      const dsScanIds = new Set((scanRes.data?.scans || []).map((s) => s.id));
+      setDatasetFindings(
+        (findRes.data?.findings || []).filter(
+          (f) => dsScanIds.has(f.scan_id) || (f.rule_id || '').startsWith('DATA-')
+        )
       );
-      setDatasets(dsArts);
+
+      const dsScanner = sysRes?.data?.scanners?.find((s) => s.artifact_type === 'DATASET');
+      if (dsScanner?.extensions?.length) setFormats(dsScanner.extensions);
     } catch (err) {
-      setError(apiErrorMessage(err, 'Failed loading dataset inventory.'));
+      setError(apiErrorMessage(err, 'Failed to load dataset security workspace.'));
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
-    fetchDatasets();
-  }, []);
+    loadData();
+  }, [loadData]);
 
   const handleScan = async (id) => {
     try {
-      toast.info('Triggering dataset integrity and poisoning scan...');
+      toast.info('Running dataset static anomaly scan…');
       const res = await scansApi.create(id);
       navigate(`/scans/${res.data.id}/progress`);
     } catch (err) {
@@ -63,188 +149,272 @@ export default function DatasetAnalysisPage() {
     }
   };
 
-  const filteredDatasets = useMemo(() => {
+  const filtered = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return datasets;
-    return datasets.filter(
-      (d) =>
-        d.original_filename?.toLowerCase().includes(q) ||
-        d.sha256?.toLowerCase().includes(q)
-    );
+    return datasets.filter((d) => d.original_filename?.toLowerCase().includes(q) || d.sha256?.toLowerCase().includes(q));
   }, [datasets, searchQuery]);
 
+  useEffect(() => {
+    setDsPage(1);
+  }, [searchQuery, dsPageSize]);
+
+  const paginatedDatasets = useMemo(() => {
+    const start = (dsPage - 1) * dsPageSize;
+    return filtered.slice(start, start + dsPageSize);
+  }, [filtered, dsPage, dsPageSize]);
+
+  const paginatedDatasetFindings = useMemo(() => {
+    const start = (fPage - 1) * fPageSize;
+    return datasetFindings.slice(start, start + fPageSize);
+  }, [datasetFindings, fPage, fPageSize]);
+
+  const parsedMetrics = useMemo(() => parseDatasetMetricsFromFindings(datasetFindings), [datasetFindings]);
+
+  const ruleFrequency = useMemo(() => {
+    const counts = {};
+    for (const f of datasetFindings) {
+      const key = f.rule_id || f.finding_type || 'DATA';
+      counts[key] = (counts[key] || 0) + 1;
+    }
+    return Object.entries(counts).map(([rule, count]) => ({ rule, count }));
+  }, [datasetFindings]);
+
+  const poisoningCount = datasetFindings.filter((f) => ['DATA-007', 'DATA-008', 'DATA-011', 'DATA-014', 'DATA-015'].includes(f.rule_id)).length;
+
   return (
-    <div className="page-container animate-fade-in" style={{ padding: '1.5rem', maxWidth: 1400, margin: '0 auto' }}>
-      {/* Header */}
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1.5rem', flexWrap: 'wrap', gap: '1rem' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
-          <div style={{ width: 38, height: 38, borderRadius: 10, background: 'linear-gradient(135deg, #ec4899, #8b5cf6)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#fff', boxShadow: '0 4px 14px rgba(236, 72, 153, 0.35)' }}>
-            <Database size={20} />
-          </div>
-          <div>
-            <h1 style={{ fontSize: '1.45rem', fontWeight: 800, color: 'var(--color-text)', letterSpacing: '-0.02em', margin: 0 }}>
-              Dataset Security Analysis
-            </h1>
-            <p style={{ fontSize: '0.82rem', color: 'var(--color-text-muted)', margin: 0, marginTop: '0.15rem' }}>
-              Training data poisoning heuristics, script injection detection, and distribution anomaly checks.
-            </p>
-          </div>
-        </div>
+    <PageShell>
+      <PageHeader
+        icon={Database}
+        title="Dataset Security Analysis"
+        subtitle="Static tabular & JSON inspection for formula payloads, Z-score outliers, duplicate inflation, and label distribution skew."
+        tone="#0ea5e9"
+        actions={
+          <>
+            <button type="button" className="btn btn-ghost" onClick={loadData} style={{ fontSize: '0.8rem' }}>
+              <RefreshCw size={14} className={loading ? 'spin' : undefined} /> Refresh
+            </button>
+            {canScan && (
+              <button type="button" className="btn btn-primary" onClick={() => navigate('/upload')} style={{ fontSize: '0.8rem' }}>
+                <UploadCloud size={15} /> Scan Dataset
+              </button>
+            )}
+          </>
+        }
+      />
 
-        <button
-          className="btn btn-primary"
-          onClick={() => navigate('/upload')}
-          style={{ fontSize: '0.82rem', padding: '0.5rem 1rem' }}
-        >
-          Scan New Dataset
-        </button>
+      <StaticAnalysisBanner>
+        <strong style={{ color: 'var(--color-text)' }}>Statistical Anomaly Disclaimer:</strong> Dataset metrics (`DATA-007`..`DATA-015`) identify statistical outliers, missing values, duplicates, and label skew as heuristic indicators for analyst investigation — not proof of intentional data poisoning. Formats: <span className="font-mono">{formats.join(', ')}</span>.
+      </StaticAnalysisBanner>
+
+      <div className="asg-kpi-grid">
+        <KpiCard icon={Database} label="Datasets" value={datasets.length} hint={`${formats.join(' · ')}`} tone="#0ea5e9" />
+        <KpiCard icon={ShieldAlert} label="Poisoning / Formula Flags" value={poisoningCount} hint="Outliers, duplicates, skew, injection" tone="#f97316" />
+        <KpiCard icon={AlertTriangle} label="Max Duplicate Rate" value={parsedMetrics.duplicateInfo ? `${parsedMetrics.duplicateInfo.pct}%` : '—'} hint={parsedMetrics.duplicateInfo ? `${parsedMetrics.duplicateInfo.count} duplicate rows` : 'No >30% duplicate flags'} tone="#eab308" />
+        <KpiCard icon={AlertTriangle} label="Flagged Outlier Cols" value={parsedMetrics.outlierCols.length} hint="Z-score > 3.0 threshold" tone="#ef4444" />
       </div>
 
-      {/* Dataset Security Safeguards Banner */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '1rem', marginBottom: '1.5rem' }}>
-        <div className="card" style={{ padding: '1.1rem 1.25rem', border: '1px solid var(--color-border)', borderRadius: 12 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', color: '#ec4899', fontWeight: 700, fontSize: '0.85rem', marginBottom: '0.35rem' }}>
-            <ShieldAlert size={16} />
-            <span>Data Poisoning Detection</span>
-          </div>
-          <p style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', margin: 0, lineHeight: 1.5 }}>
-            Identifies sudden label skew, flipped classes, adversarial triggers, and duplicate rows injected to degrade model training accuracy.
-          </p>
-        </div>
+      {/* Charts from Real Scanner Evidence */}
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: '1.15rem', marginBottom: '1.35rem' }}>
+        <SectionPanel title="Dataset Rule Detections" subtitle="Frequency of dataset heuristics triggered across scans">
+          {ruleFrequency.length === 0 ? (
+            <div style={{ padding: '2rem', textAlign: 'center', fontSize: '0.8rem', color: 'var(--color-text-muted)' }}>
+              No dataset findings triggered yet.
+            </div>
+          ) : (
+            <div style={{ width: '100%', height: 210 }}>
+              <ResponsiveContainer>
+                <BarChart data={ruleFrequency} margin={{ top: 8, right: 8, left: -20, bottom: 0 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="var(--color-border)" vertical={false} />
+                  <XAxis dataKey="rule" tick={{ fill: 'var(--color-text-muted)', fontSize: 11 }} axisLine={false} tickLine={false} />
+                  <YAxis allowDecimals={false} tick={{ fill: 'var(--color-text-muted)', fontSize: 11 }} axisLine={false} tickLine={false} />
+                  <Tooltip />
+                  <Bar dataKey="count" name="Findings" fill="#0ea5e9" radius={[6, 6, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          )}
+        </SectionPanel>
 
-        <div className="card" style={{ padding: '1.1rem 1.25rem', border: '1px solid var(--color-border)', borderRadius: 12 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', color: '#eab308', fontWeight: 700, fontSize: '0.85rem', marginBottom: '0.35rem' }}>
-            <Binary size={16} />
-            <span>Malicious Payload Injection</span>
-          </div>
-          <p style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', margin: 0, lineHeight: 1.5 }}>
-            Scans text columns for embedded HTML, base64 blobs, command execution strings, and unescaped prompt injection payloads.
-          </p>
-        </div>
+        <SectionPanel title="Missing Values & Label Skew Evidence" subtitle="Parsed directly from scanner evidence (DATA-009/010/011)">
+          {parsedMetrics.missingCols.length === 0 && parsedMetrics.labelCols.length === 0 && parsedMetrics.outlierCols.length === 0 ? (
+            <div style={{ padding: '2rem', textAlign: 'center', fontSize: '0.8rem', color: 'var(--color-text-muted)' }}>
+              No missing-value, Z-score outlier, or label-skew anomalies recorded in current dataset findings.
+            </div>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem', fontSize: '0.79rem' }}>
+              {parsedMetrics.missingCols.slice(0, 4).map((c) => (
+                <div key={c.column}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 3 }}>
+                    <span className="font-mono">{c.column} (Missing)</span>
+                    <strong>{c.missingPct}%</strong>
+                  </div>
+                  <div style={{ height: 6, borderRadius: 999, background: 'var(--color-border-subtle)' }}>
+                    <div style={{ width: `${Math.min(100, c.missingPct)}%`, height: '100%', borderRadius: 999, background: '#f59e0b' }} />
+                  </div>
+                </div>
+              ))}
+              {parsedMetrics.outlierCols.slice(0, 4).map((o, i) => (
+                <div key={`${o.column}-${i}`} style={{ display: 'flex', justifyContent: 'space-between', padding: '0.4rem 0.6rem', borderRadius: 7, background: 'var(--color-card-subtle-bg)', border: '1px solid var(--color-border)' }}>
+                  <span className="font-mono">{o.column}</span>
+                  <strong style={{ color: '#ef4444' }}>max z = {o.maxZ}</strong>
+                </div>
+              ))}
+              {parsedMetrics.labelCols.slice(0, 4).map((l, i) => (
+                <div key={`${l.label}-${i}`} style={{ display: 'flex', justifyContent: 'space-between', padding: '0.4rem 0.6rem', borderRadius: 7, background: 'var(--color-card-subtle-bg)', border: '1px solid var(--color-border)' }}>
+                  <span className="font-mono">{l.label}</span>
+                  <strong>{l.pct}%</strong>
+                </div>
+              ))}
+            </div>
+          )}
+        </SectionPanel>
+      </div>
 
-        <div className="card" style={{ padding: '1.1rem 1.25rem', border: '1px solid var(--color-border)', borderRadius: 12 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', color: '#10b981', fontWeight: 700, fontSize: '0.85rem', marginBottom: '0.35rem' }}>
-            <Sparkles size={16} />
-            <span>Lineage Version Tracking</span>
-          </div>
-          <p style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', margin: 0, lineHeight: 1.5 }}>
-            Tracks dataset provenance across fine-tuning iterations to ensure training runs only use verified, cryptographically signed data.
-          </p>
+      {/* Toolbar */}
+      <div className="asg-toolbar">
+        <div style={{ fontWeight: 700, fontSize: '0.88rem' }}>Dataset Inventory ({filtered.length})</div>
+        <div style={{ position: 'relative', width: 280, maxWidth: '100%' }}>
+          <Search size={14} style={{ position: 'absolute', left: '0.75rem', top: '50%', transform: 'translateY(-50%)', color: 'var(--color-text-muted)' }} />
+          <input
+            type="text"
+            className="input"
+            placeholder="Search dataset filename or SHA-256…"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            style={{ paddingLeft: '2.1rem', paddingTop: '0.38rem', paddingBottom: '0.38rem', fontSize: '0.8rem' }}
+          />
         </div>
       </div>
 
-      {/* Dataset Inventory */}
-      <div className="card" style={{ padding: '1rem', border: '1px solid var(--color-border)', borderRadius: 12 }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1rem', flexWrap: 'wrap', gap: '0.75rem' }}>
-          <h2 style={{ fontSize: '1rem', fontWeight: 700, margin: 0, color: 'var(--color-text)' }}>
-            Ingested Datasets ({filteredDatasets.length})
-          </h2>
-
-          <div style={{ position: 'relative', width: 280, maxWidth: '100%' }}>
-            <Search size={14} style={{ position: 'absolute', left: '0.75rem', top: '50%', transform: 'translateY(-50%)', color: 'var(--color-text-muted)' }} />
-            <input
-              type="text"
-              placeholder="Search dataset name or hash..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              style={{
-                width: '100%',
-                paddingLeft: '2.1rem',
-                paddingRight: '0.75rem',
-                paddingTop: '0.4rem',
-                paddingBottom: '0.4rem',
-                fontSize: '0.8rem',
-                background: 'var(--color-bg)',
-                border: '1px solid var(--color-border)',
-                borderRadius: 8,
-                color: 'var(--color-text)',
-                outline: 'none',
-              }}
-            />
-          </div>
-        </div>
-
+      <SectionPanel noPadding>
         {loading ? (
-          <div style={{ padding: '3rem', textAlign: 'center', color: 'var(--color-text-muted)' }}>
-            <span className="spinner" style={{ width: 28, height: 28, margin: '0 auto 0.75rem' }} />
-            <div>Loading dataset catalog…</div>
-          </div>
-        ) : filteredDatasets.length === 0 ? (
-          <div style={{ padding: '3rem', textAlign: 'center', color: 'var(--color-text-muted)' }}>
-            <Database size={32} style={{ margin: '0 auto 0.75rem', opacity: 0.4 }} />
-            <div style={{ fontWeight: 600 }}>No training datasets uploaded yet.</div>
-            <p style={{ fontSize: '0.8rem', marginTop: '0.25rem' }}>Upload a CSV, JSON, or TSV dataset to analyze poisoning and leakage.</p>
-          </div>
+          <LoadingState message="Loading datasets…" rows={5} />
+        ) : error ? (
+          <ErrorState message={error} onRetry={loadData} />
+        ) : filtered.length === 0 ? (
+          <EmptyState icon={Database} title="No datasets uploaded" description="Upload a CSV, JSON, JSONL, or Parquet dataset to run poisoning and anomaly heuristics." />
         ) : (
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))', gap: '1rem' }}>
-            {filteredDatasets.map((d) => (
-              <div
-                key={d.id}
-                style={{
-                  background: 'var(--color-table-header-bg)',
-                  border: '1px solid var(--color-border)',
-                  borderRadius: 12,
-                  padding: '1.25rem',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  justifyContent: 'space-between',
-                  transition: 'all 0.2s ease',
-                }}
-                className="card-hover-border"
-              >
-                <div>
-                  <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '0.5rem', marginBottom: '0.75rem' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', minWidth: 0 }}>
-                      <div style={{ width: 32, height: 32, borderRadius: 8, background: 'rgba(236, 72, 153, 0.15)', color: '#ec4899', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
-                        <Database size={18} />
-                      </div>
-                      <div style={{ overflow: 'hidden' }}>
-                        <div style={{ fontWeight: 700, fontSize: '0.88rem', color: 'var(--color-text)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }} title={d.original_filename}>
-                          {d.original_filename}
+          <>
+            <PaginationControl
+              currentPage={dsPage}
+              totalItems={filtered.length}
+              pageSize={dsPageSize}
+              onPageChange={setDsPage}
+              onPageSizeChange={setDsPageSize}
+              itemLabel="datasets"
+              position="top"
+            />
+            <div style={{ overflowX: 'auto' }}>
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th style={{ width: 46 }}>#</th>
+                    <th>Dataset File</th>
+                    <th>Format</th>
+                    <th>Size</th>
+                    <th>SHA-256</th>
+                    <th>Risk</th>
+                    <th>Status</th>
+                    <th style={{ textAlign: 'right' }}>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {paginatedDatasets.map((d, idx) => {
+                    const latest = scansByArtifact[d.id];
+                    return (
+                      <tr key={d.id}>
+                        <td className="font-mono tabular-nums" style={{ fontSize: '0.75rem', fontWeight: 700, color: 'var(--color-text-muted)' }}>
+                          {(dsPage - 1) * dsPageSize + idx + 1}
+                        </td>
+                      <td style={{ fontWeight: 600 }}>{d.original_filename}</td>
+                      <td className="font-mono" style={{ fontSize: '0.76rem' }}>{d.file_extension}</td>
+                      <td>{formatBytes(d.file_size)}</td>
+                      <td><CopyHashButton value={d.sha256} truncateLen={10} /></td>
+                      <td>{latest ? <RiskBadge level={latest.risk_level} compact /> : <span style={{ fontSize: '0.74rem', color: 'var(--color-text-muted)' }}>Pending</span>}</td>
+                      <td><StatusBadge status={d.status} /></td>
+                      <td style={{ textAlign: 'right' }}>
+                        <div style={{ display: 'inline-flex', gap: '0.35rem' }}>
+                          {latest && (
+                            <button type="button" className="btn btn-ghost" style={{ padding: '0.28rem 0.55rem', fontSize: '0.74rem' }} onClick={() => navigate(`/scans/${latest.id}`)}>
+                              <Eye size={13} /> Report
+                            </button>
+                          )}
+                          {canScan && (
+                            <button type="button" className="btn btn-secondary" style={{ padding: '0.28rem 0.55rem', fontSize: '0.74rem' }} onClick={() => handleScan(d.id)}>
+                              <Play size={12} /> Scan
+                            </button>
+                          )}
                         </div>
-                        <div style={{ fontSize: '0.72rem', color: 'var(--color-text-muted)' }}>
-                          {(d.file_size / 1024).toFixed(1)} KB • {d.file_extension || 'Dataset'}
-                        </div>
-                      </div>
-                    </div>
-                    <span className={`badge badge-${d.status === 'QUARANTINED' ? 'critical' : d.status === 'SCANNED' ? 'low' : 'info'}`} style={{ fontSize: '0.7rem' }}>
-                      {d.status}
-                    </span>
-                  </div>
-
-                  <div style={{ background: 'var(--color-bg)', padding: '0.65rem 0.75rem', borderRadius: 8, border: '1px solid var(--color-border)', marginBottom: '1rem', fontSize: '0.72rem' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.25rem' }}>
-                      <span style={{ color: 'var(--color-text-muted)' }}>Format:</span>
-                      <span style={{ fontWeight: 600, color: 'var(--color-text)' }}>Structured Tabular / JSON</span>
-                    </div>
-                    <div style={{ color: 'var(--color-text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      SHA-256: {d.sha256}
-                    </div>
-                  </div>
-                </div>
-
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', borderTop: '1px solid var(--color-border)', paddingTop: '0.75rem' }}>
-                  <button
-                    className="btn btn-ghost"
-                    style={{ fontSize: '0.75rem', padding: '0.35rem 0.65rem' }}
-                    onClick={() => navigate('/artifacts')}
-                  >
-                    Registry Details
-                  </button>
-                  <button
-                    className="btn btn-primary"
-                    style={{ fontSize: '0.75rem', padding: '0.35rem 0.75rem', display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}
-                    onClick={() => handleScan(d.id)}
-                  >
-                    <Play size={12} />
-                    <span>Run Dataset Scan</span>
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+                </tbody>
+              </table>
+            </div>
+            <PaginationControl
+              currentPage={dsPage}
+              totalItems={filtered.length}
+              pageSize={dsPageSize}
+              onPageChange={setDsPage}
+              itemLabel="datasets"
+              position="bottom"
+            />
+          </>
         )}
-      </div>
-    </div>
+      </SectionPanel>
+
+      {datasetFindings.length > 0 && (
+        <SectionPanel title={`Dataset Findings (${datasetFindings.length})`} style={{ marginTop: '1.25rem' }} noPadding>
+          <PaginationControl
+            currentPage={fPage}
+            totalItems={datasetFindings.length}
+            pageSize={fPageSize}
+            onPageChange={setFPage}
+            onPageSizeChange={(sz) => {
+              setFPageSize(sz);
+              setFPage(1);
+            }}
+            itemLabel="findings"
+            position="top"
+          />
+          <div style={{ overflowX: 'auto' }}>
+            <table className="table">
+              <thead>
+                <tr>
+                  <th style={{ width: 46 }}>#</th>
+                  <th>Rule</th>
+                  <th>Severity</th>
+                  <th>Title</th>
+                  <th>Evidence</th>
+                </tr>
+              </thead>
+              <tbody>
+                {paginatedDatasetFindings.map((f, idx) => (
+                  <tr key={f.id} style={{ cursor: f.scan_id ? 'pointer' : 'default' }} onClick={() => f.scan_id && navigate(`/scans/${f.scan_id}`)}>
+                    <td className="font-mono tabular-nums" style={{ fontSize: '0.75rem', fontWeight: 700, color: 'var(--color-text-muted)' }}>
+                      {(fPage - 1) * fPageSize + idx + 1}
+                    </td>
+                    <td className="font-mono" style={{ fontWeight: 700, color: 'var(--color-primary)', fontSize: '0.75rem' }}>{f.rule_id}</td>
+                    <td><SeverityBadge level={f.severity} compact /></td>
+                    <td style={{ fontWeight: 600 }}>{f.title}</td>
+                    <td className="font-mono" style={{ fontSize: '0.74rem', color: 'var(--color-text-muted)', maxWidth: 420 }}>{f.evidence || f.description}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <PaginationControl
+            currentPage={fPage}
+            totalItems={datasetFindings.length}
+            pageSize={fPageSize}
+            onPageChange={setFPage}
+            itemLabel="findings"
+            position="bottom"
+          />
+        </SectionPanel>
+      )}
+    </PageShell>
   );
 }

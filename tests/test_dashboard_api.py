@@ -6,19 +6,22 @@ AISecGuard — Dashboard data, findings export and system info tests
 import csv
 import io
 
-from tests.supply_chain_helpers import EVIL_PICKLE, SAFE_CSV, SAFE_PICKLE, scan, upload
+from tests.supply_chain_helpers import EVIL_PICKLE, SAFE_CSV, SAFE_PICKLE, auth_headers, scan, upload
 
 
 def _seed(client):
-    scan(client, upload(client, "evil.pkl", EVIL_PICKLE)["id"])
-    scan(client, upload(client, "train.csv", SAFE_CSV)["id"])
-    scan(client, upload(client, "requirements.txt", b"torch==1.12.0\nnumpy\n")["id"])
-    upload(client, "unscanned.pkl", SAFE_PICKLE)
+    hdr = auth_headers(client)
+    setattr(client, "_default_auth_headers", hdr)
+    scan(client, upload(client, "evil.pkl", EVIL_PICKLE, headers=hdr)["id"], headers=hdr)
+    scan(client, upload(client, "train.csv", SAFE_CSV, headers=hdr)["id"], headers=hdr)
+    scan(client, upload(client, "requirements.txt", b"torch==1.12.0\nnumpy\n", headers=hdr)["id"], headers=hdr)
+    upload(client, "unscanned.pkl", SAFE_PICKLE, headers=hdr)
+    return hdr
 
 
 def test_stats_include_dashboard_breakdowns(client):
-    _seed(client)
-    data = client.get("/api/v1/stats/").json()
+    hdr = _seed(client)
+    data = client.get("/api/v1/stats/", headers=hdr).json()
 
     assert data["total_artifacts"] == 4
     assert data["artifacts_by_type"] == {"MODEL": 2, "DATASET": 1, "DEPENDENCY": 1}
@@ -42,16 +45,17 @@ def test_stats_include_dashboard_breakdowns(client):
 
 
 def test_top_rule_title_is_generic_when_findings_differ(client):
-    scan(client, upload(client, "requirements.txt", b"torch==1.12.0\n")["id"])
-    scan(client, upload(client, "other-requirements.txt", b"requests==2.20.0\n")["id"])
-    dep = next(r for r in client.get("/api/v1/stats/").json()["top_rules"] if r["rule_id"] == "DEP-007")
+    hdr = auth_headers(client)
+    scan(client, upload(client, "requirements.txt", b"torch==1.12.0\n", headers=hdr)["id"], headers=hdr)
+    scan(client, upload(client, "other-requirements.txt", b"requests==2.20.0\n", headers=hdr)["id"], headers=hdr)
+    dep = next(r for r in client.get("/api/v1/stats/", headers=hdr).json()["top_rules"] if r["rule_id"] == "DEP-007")
     assert dep["count"] == 2
     assert dep["title"] == "Known vulnerable version"
 
 
 def test_findings_export_csv(client):
-    _seed(client)
-    resp = client.get("/api/v1/exports/findings?format=csv")
+    hdr = _seed(client)
+    resp = client.get("/api/v1/exports/findings?format=csv", headers=hdr)
     assert resp.status_code == 200
     assert resp.headers["content-type"].startswith("text/csv")
     assert "attachment" in resp.headers["content-disposition"]
@@ -62,25 +66,27 @@ def test_findings_export_csv(client):
 
 
 def test_findings_export_filters(client):
-    _seed(client)
-    rows = client.get("/api/v1/exports/findings?format=json&severity=CRITICAL").json()["findings"]
+    hdr = _seed(client)
+    rows = client.get("/api/v1/exports/findings?format=json&severity=CRITICAL", headers=hdr).json()["findings"]
     assert rows and all(r["severity"] == "CRITICAL" for r in rows)
-    rows = client.get("/api/v1/exports/findings?format=json&artifact_type=DEPENDENCY").json()["findings"]
+    rows = client.get("/api/v1/exports/findings?format=json&artifact_type=DEPENDENCY", headers=hdr).json()["findings"]
     assert rows and all(r["artifact_type"] == "DEPENDENCY" for r in rows)
 
 
 def test_findings_export_only_latest_scan_by_default(client):
-    art = upload(client, "rescanned.pkl", EVIL_PICKLE)
-    scan(client, art["id"])
-    scan(client, art["id"])
-    rows = client.get("/api/v1/exports/findings?format=json").json()["findings"]
+    hdr = auth_headers(client)
+    art = upload(client, "rescanned.pkl", EVIL_PICKLE, headers=hdr)
+    scan(client, art["id"], headers=hdr)
+    scan(client, art["id"], headers=hdr)
+    rows = client.get("/api/v1/exports/findings?format=json", headers=hdr).json()["findings"]
     assert len({r["scan_id"] for r in rows}) == 1
-    all_rows = client.get("/api/v1/exports/findings?format=json&latest_only=false").json()["findings"]
+    all_rows = client.get("/api/v1/exports/findings?format=json&latest_only=false", headers=hdr).json()["findings"]
     assert len({r["scan_id"] for r in all_rows}) == 2
 
 
 def test_findings_export_rejects_bad_format(client):
-    assert client.get("/api/v1/exports/findings?format=xml").status_code == 422
+    hdr = auth_headers(client)
+    assert client.get("/api/v1/exports/findings?format=xml", headers=hdr).status_code == 422
 
 
 def test_system_info(client):

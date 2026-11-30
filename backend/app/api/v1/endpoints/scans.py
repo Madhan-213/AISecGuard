@@ -31,27 +31,41 @@ from fastapi import (
     Query,
 )
 from fastapi.responses import StreamingResponse
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 from sqlalchemy import select, func
 
 from app.db.session import get_db, SessionLocal
-from app.core.dependencies import get_current_user
+from app.core.dependencies import (
+    LOCAL_ANALYST_ID,
+    assert_resource_access,
+    get_analyst_or_admin,
+    get_current_user,
+    get_sse_user,
+)
 from app.core.limiter import limiter
 from app.core.config import settings
 from app.models.artifact import Artifact
+from app.models.finding import Finding
 from app.models.provenance import ProvenanceRecord
 from app.models.scan import Scan
 from app.models.user import User
-from app.models.enums import ArtifactStatus, ArtifactType, ScanStatus, RiskLevel
+from app.models.enums import ArtifactStatus, ArtifactType, ScanStatus, RiskLevel, UserRole
 from app.schemas.scan import (
     ScanRequest,
     ScanResponse,
     ScanDetailResponse,
     ScanListResponse,
 )
-from app.services.scan_service import run_scan, run_scan_in_background, get_scan_progress, set_scan_progress
-from app.utils.hashing import compute_sha256_file
-from app.utils.storage import build_safe_storage_path, save_upload
+from app.services.policy_service import get_effective_max_upload_mb
+from app.services.scan_service import (
+    cancel_scan_job,
+    get_scan_progress,
+    run_scan,
+    run_scan_in_background,
+    set_scan_progress,
+)
+from app.utils.storage import build_safe_storage_path, save_upload_stream
+from app.utils.datetime_utils import utc_isoformat
 
 router = APIRouter()
 
@@ -107,32 +121,18 @@ async def _process_upload_and_scan(
             ),
         )
 
-    content = await file.read()
-    if len(content) == 0:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Uploaded file is empty.",
-        )
-
-    max_bytes = settings.MAX_UPLOAD_SIZE_MB * 1024 * 1024
-    if len(content) > max_bytes:
-        raise HTTPException(
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-            detail=f"File exceeds maximum allowed upload size of {settings.MAX_UPLOAD_SIZE_MB} MB.",
-        )
-
-    # Secure storage
+    # Stream directly to safe storage with configured max limit + incremental SHA-256
+    max_mb = get_effective_max_upload_mb(db)
+    max_bytes = max_mb * 1024 * 1024
     safe_filename, storage_path = build_safe_storage_path(original_filename)
-    save_upload(content, storage_path)
-
-    sha256_hash = compute_sha256_file(storage_path)
+    file_size, sha256_hash = await save_upload_stream(file, storage_path, max_bytes=max_bytes)
 
     artifact = Artifact(
         id=str(uuid.uuid4()),
         filename=safe_filename,
         original_filename=original_filename,
         artifact_type=detected_type.value,
-        file_size=len(content),
+        file_size=file_size,
         file_extension=ext,
         sha256=sha256_hash,
         storage_path=storage_path,
@@ -146,7 +146,7 @@ async def _process_upload_and_scan(
         artifact_id=artifact.id,
         source_url=source_url,
         sha256_hash=sha256_hash,
-        file_size=len(content),
+        file_size=file_size,
         uploader_id=current_user.id if current_user else None,
     )
     db.add(provenance)
@@ -165,13 +165,14 @@ async def _process_upload_and_scan(
             risk_score=0,
             started_at=datetime.now(timezone.utc),
             user_id=current_user.id if current_user else None,
+            current_phase="QUEUED",
         )
         artifact.status = ArtifactStatus.SCANNING.value
         db.add(scan)
         db.commit()
         db.refresh(scan)
 
-        set_scan_progress(scan.id, "QUEUED", 15, "Scan job queued for background processing")
+        set_scan_progress(scan.id, "QUEUED", 14, "Scan queued and artifact validated", db=db)
         background_tasks.add_task(run_scan_in_background, scan.id, artifact.id)
         return scan
 
@@ -201,6 +202,7 @@ def create_scan(
     body: ScanRequest,
     background_tasks: BackgroundTasks,
     sync: bool | None = Query(None, description="Force synchronous execution if True"),
+    current_user: User = Depends(get_analyst_or_admin),
     db: Session = Depends(get_db),
 ):
     """
@@ -213,6 +215,7 @@ def create_scan(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Artifact not found: {body.artifact_id}",
         )
+    assert_resource_access(current_user, artifact.user_id, allow_auditor=False, action="scan")
 
     should_sync = sync if sync is not None else getattr(settings, "SYNC_SCANS", False)
 
@@ -225,13 +228,15 @@ def create_scan(
             risk_level=RiskLevel.UNKNOWN.value,
             risk_score=0,
             started_at=datetime.now(timezone.utc),
+            user_id=current_user.id if current_user else artifact.user_id,
+            current_phase="QUEUED",
         )
         artifact.status = ArtifactStatus.SCANNING.value
         db.add(scan)
         db.commit()
         db.refresh(scan)
 
-        set_scan_progress(scan.id, "QUEUED", 15, "Scan job queued for background processing")
+        set_scan_progress(scan.id, "QUEUED", 14, "Scan queued and artifact validated", db=db)
         background_tasks.add_task(run_scan_in_background, scan.id, artifact.id)
         return scan
 
@@ -267,7 +272,7 @@ async def scan_model_endpoint(
     file: UploadFile = File(..., description="Model file (.pkl, .pt, .onnx, .safetensors, .h5, etc.)"),
     source_url: str | None = Form(None),
     sync: bool | None = Query(None),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_analyst_or_admin),
     db: Session = Depends(get_db),
 ):
     """Upload a model artifact, calculate SHA-256, run model scanner, and return findings."""
@@ -285,7 +290,7 @@ async def scan_dataset_endpoint(
     file: UploadFile = File(..., description="Dataset file (.csv, .json, .parquet, .jsonl)"),
     source_url: str | None = Form(None),
     sync: bool | None = Query(None),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_analyst_or_admin),
     db: Session = Depends(get_db),
 ):
     """Upload a dataset artifact, calculate SHA-256, run dataset scanner, and return findings."""
@@ -303,7 +308,7 @@ async def scan_dependency_endpoint(
     file: UploadFile = File(..., description="Dependency file (requirements.txt, pyproject.toml)"),
     source_url: str | None = Form(None),
     sync: bool | None = Query(None),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_analyst_or_admin),
     db: Session = Depends(get_db),
 ):
     """Upload a dependency file, calculate SHA-256, run dependency scanner, and return findings."""
@@ -321,7 +326,7 @@ async def scan_upload_endpoint(
     file: UploadFile = File(..., description="Any supported AI/ML artifact file"),
     source_url: str | None = Form(None),
     sync: bool | None = Query(None),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_analyst_or_admin),
     db: Session = Depends(get_db),
 ):
     """Upload any supported artifact, auto-detect its type, scan it, and return findings."""
@@ -346,8 +351,8 @@ def list_scans(
     """Return a paginated list of scans belonging to the authenticated user."""
     query = select(Scan)
     count_query = select(func.count(Scan.id))
-
-    if current_user:
+    privileged_roles = {UserRole.ADMIN.value, UserRole.SUPER_ADMIN.value, UserRole.AUDITOR.value}
+    if current_user and current_user.id != LOCAL_ANALYST_ID and current_user.role not in privileged_roles:
         query = query.where(Scan.user_id == current_user.id)
         count_query = count_query.where(Scan.user_id == current_user.id)
 
@@ -369,16 +374,54 @@ def list_scans(
 )
 def get_scan(
     scan_id: str,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     """Retrieve a scan by ID including all associated findings and risk_score."""
+    scan = db.execute(
+        select(Scan)
+        .options(selectinload(Scan.findings).joinedload(Finding.investigation))
+        .where(Scan.id == scan_id)
+    ).scalar_one_or_none()
+    if scan is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Scan not found: {scan_id}",
+        )
+    assert_resource_access(current_user, scan.user_id, action="view")
+    return scan
+
+
+@router.post(
+    "/{scan_id}/cancel",
+    summary="Cancel an active background scan",
+)
+def cancel_scan(
+    scan_id: str,
+    current_user: User = Depends(get_analyst_or_admin),
+    db: Session = Depends(get_db),
+):
+    """Cooperatively cancel an active PENDING/RUNNING scan and update its status."""
     scan = db.get(Scan, scan_id)
     if scan is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Scan not found: {scan_id}",
         )
-    return scan
+    assert_resource_access(current_user, scan.user_id, allow_auditor=False, action="cancel")
+
+    if scan.status in (ScanStatus.COMPLETED.value, ScanStatus.FAILED.value):
+        return {"scan_id": scan_id, "status": scan.status, "message": "Scan already finished."}
+
+    cancel_scan_job(scan_id, db=db)
+    scan.status = ScanStatus.FAILED.value
+    scan.completed_at = datetime.now(timezone.utc)
+    if scan.artifact_id:
+        art = db.get(Artifact, scan.artifact_id)
+        if art and art.status == ArtifactStatus.SCANNING.value:
+            art.status = ArtifactStatus.FAILED.value
+    db.commit()
+    return {"scan_id": scan_id, "status": ScanStatus.FAILED.value, "message": "Scan cancelled."}
 
 
 # ---------------------------------------------------------------------------
@@ -391,11 +434,12 @@ def get_scan(
 )
 async def scan_status_stream(
     scan_id: str,
+    current_user: User = Depends(get_sse_user),
     db: Session = Depends(get_db),
 ):
     """
-    Server-Sent Events (SSE) endpoint streaming scan progress and phase updates.
-    Returns events for phases: QUEUED -> PROVENANCE_CHECK -> SCANNER_RUNNING -> RISK_CALC -> COMPLETED.
+    Server-Sent Events (SSE) endpoint streaming DB-backed scan stage transitions:
+    QUEUED -> PROVENANCE_CHECK -> SCANNER_RUNNING -> LINEAGE_CHECK -> RISK_CALC -> PERSISTING_FINDINGS -> COMPLETED / FAILED.
     """
     scan = db.get(Scan, scan_id)
     if scan is None:
@@ -403,42 +447,59 @@ async def scan_status_stream(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Scan not found: {scan_id}",
         )
+    assert_resource_access(current_user, scan.user_id, action="stream")
 
     initial_status = scan.status
     initial_risk_level = scan.risk_level
     initial_risk_score = scan.risk_score
+    initial_error = scan.error_message
+    initial_history = scan.phase_history
 
     async def event_generator():
-        # Fast deterministic stream for synchronous test mode or already-completed scans
-        if getattr(settings, "SYNC_SCANS", False) or initial_status == ScanStatus.COMPLETED.value:
-            delay = 0.01 if getattr(settings, "SYNC_SCANS", False) else 0.25
-            phases = [
-                {"phase": "QUEUED", "progress": 15, "message": "Scan job queued"},
-                {"phase": "PROVENANCE_CHECK", "progress": 35, "message": "Verifying artifact SHA-256 integrity"},
-                {"phase": "SCANNER_RUNNING", "progress": 65, "message": "Executing static security scanners"},
-                {"phase": "RISK_CALC", "progress": 88, "message": "Evaluating risk score and findings"},
-                {
-                    "phase": "COMPLETED",
-                    "progress": 100,
-                    "message": "Scan completed",
-                    "risk_level": initial_risk_level,
-                    "risk_score": initial_risk_score,
-                },
-            ]
-            for p in phases:
-                data = json.dumps({"scan_id": scan_id, "status": initial_status, **p})
-                yield f"data: {data}\n\n"
-                await asyncio.sleep(delay)
+        if initial_status == ScanStatus.FAILED.value:
+            fail_payload = {
+                "scan_id": scan_id,
+                "status": "FAILED",
+                "phase": "FAILED",
+                "message": initial_error or "Scan failed or was cancelled.",
+                "error_message": initial_error or "Scan failed or was cancelled.",
+                "risk_level": "UNKNOWN",
+                "risk_score": 0,
+                "phase_history": initial_history,
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+            }
+            yield f"data: {json.dumps(fail_payload)}\n\n"
             return
 
-        # Live streaming from real background scan execution
-        last_sent = None
-        for tick in range(300):  # up to 60 seconds
+        # Completed or synchronous scan: replay persisted phase history accurately
+        if getattr(settings, "SYNC_SCANS", False) or initial_status == ScanStatus.COMPLETED.value:
+            history = initial_history or [
+                {"phase": "QUEUED", "status": "completed", "message": "Scan queued and artifact validated"},
+                {"phase": "COMPLETED", "status": "completed", "message": "Scan completed"},
+            ]
+            for entry in history:
+                data = json.dumps({
+                    "scan_id": scan_id,
+                    "status": initial_status,
+                    "phase": entry.get("phase", "COMPLETED"),
+                    "message": entry.get("message", "Scan updated"),
+                    "timestamp": entry.get("timestamp"),
+                    "phase_history": history,
+                    "risk_level": initial_risk_level,
+                    "risk_score": initial_risk_score,
+                })
+                yield f"data: {data}\n\n"
+                await asyncio.sleep(0.01)
+            return
+
+        # Live streaming from DB-backed scan state + in-process cache for fast updates
+        last_sig = None
+        for tick in range(360):  # up to ~90 seconds per SSE connection before reconnect
             prog = get_scan_progress(scan_id)
             if prog:
-                signature = (prog.get("phase"), prog.get("progress"), prog.get("message"))
-                if signature != last_sent:
-                    last_sent = signature
+                sig = (prog.get("phase"), prog.get("message"), len(prog.get("phase_history") or []))
+                if sig != last_sig:
+                    last_sig = sig
                     phase = prog.get("phase", "QUEUED")
                     ev_status = "COMPLETED" if phase == "COMPLETED" else ("FAILED" if phase == "FAILED" else "RUNNING")
                     payload = {"scan_id": scan_id, "status": ev_status, **prog}
@@ -446,34 +507,44 @@ async def scan_status_stream(
                     if phase in ("COMPLETED", "FAILED"):
                         return
 
-            # Fallback DB poll every 1s in case in-memory progress missed terminal state
-            if tick % 5 == 4:
+            # Poll DB every 2 ticks (~0.4s) to support cross-worker updates & server restart recovery
+            if tick % 2 == 0:
                 with SessionLocal() as check_db:
                     fresh_scan = check_db.get(Scan, scan_id)
-                    if fresh_scan and fresh_scan.status == ScanStatus.COMPLETED.value:
-                        done_payload = {
-                            "scan_id": scan_id,
-                            "status": fresh_scan.status,
-                            "phase": "COMPLETED",
-                            "progress": 100,
-                            "message": "Scan completed",
-                            "risk_level": fresh_scan.risk_level,
-                            "risk_score": fresh_scan.risk_score,
-                        }
-                        yield f"data: {json.dumps(done_payload)}\n\n"
-                        return
-                    if fresh_scan and fresh_scan.status == ScanStatus.FAILED.value:
-                        fail_payload = {
-                            "scan_id": scan_id,
-                            "status": "FAILED",
-                            "phase": "COMPLETED",
-                            "progress": 100,
-                            "message": "Scan failed",
-                            "risk_level": "UNKNOWN",
-                            "risk_score": 0,
-                        }
-                        yield f"data: {json.dumps(fail_payload)}\n\n"
-                        return
+                    if fresh_scan:
+                        db_history = fresh_scan.phase_history
+                        db_sig = (fresh_scan.current_phase, fresh_scan.progress_message, len(db_history))
+                        if fresh_scan.status == ScanStatus.COMPLETED.value:
+                            done_payload = {
+                                "scan_id": scan_id,
+                                "status": fresh_scan.status,
+                                "phase": "COMPLETED",
+                                "message": fresh_scan.progress_message or "Scan completed",
+                                "risk_level": fresh_scan.risk_level,
+                                "risk_score": fresh_scan.risk_score,
+                                "phase_history": db_history,
+                                "timestamp": utc_isoformat(fresh_scan.completed_at or datetime.now(timezone.utc)),
+                            }
+                            yield f"data: {json.dumps(done_payload)}\n\n"
+                            return
+                        if fresh_scan.status == ScanStatus.FAILED.value:
+                            fail_msg = fresh_scan.error_message or fresh_scan.progress_message or "Scan failed."
+                            fail_payload = {
+                                "scan_id": scan_id,
+                                "status": "FAILED",
+                                "phase": "FAILED",
+                                "message": fail_msg,
+                                "error_message": fail_msg,
+                                "risk_level": "UNKNOWN",
+                                "risk_score": 0,
+                                "phase_history": db_history,
+                                "timestamp": utc_isoformat(fresh_scan.completed_at or datetime.now(timezone.utc)),
+                            }
+                            yield f"data: {json.dumps(fail_payload)}\n\n"
+                            return
+                        if db_sig != last_sig and fresh_scan.current_phase:
+                            last_sig = db_sig
+                            yield f"data: {json.dumps({'scan_id': scan_id, 'status': fresh_scan.status, 'phase': fresh_scan.current_phase, 'message': fresh_scan.progress_message or '', 'phase_history': db_history, 'timestamp': utc_isoformat(datetime.now(timezone.utc))})}\n\n"
 
             await asyncio.sleep(0.20)
 
@@ -500,7 +571,7 @@ async def scan_status_stream(
 def delete_scan(
     scan_id: str,
     delete_file: bool = Query(True, description="Also remove the physical file and artifact if unused by other scans"),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_analyst_or_admin),
     db: Session = Depends(get_db),
 ):
     """
@@ -515,11 +586,7 @@ def delete_scan(
             detail=f"Scan not found: {scan_id}",
         )
 
-    if current_user and scan.user_id and scan.user_id != current_user.id and not getattr(current_user, "is_admin", False):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="You do not have permission to delete this scan.",
-        )
+    assert_resource_access(current_user, scan.user_id, allow_auditor=False, action="delete")
 
     artifact_id = scan.artifact_id
     db.delete(scan)

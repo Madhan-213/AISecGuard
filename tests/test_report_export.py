@@ -12,14 +12,17 @@ import io
 import pytest
 from fastapi.testclient import TestClient
 from app.models.scan import Scan
+from tests.supply_chain_helpers import auth_headers
 
 
-def create_completed_scan(client: TestClient) -> dict:
+def create_completed_scan(client: TestClient, headers: dict | None = None) -> dict:
     """Helper to upload a model and run a scan to completion."""
+    hdr = headers or auth_headers(client)
     model_content = b"fake-model-binary-content-for-testing"
     resp = client.post(
         "/api/v1/scans/model",
         files={"file": ("model_for_report.pkl", io.BytesIO(model_content), "application/octet-stream")},
+        headers=hdr,
     )
     assert resp.status_code == 201, resp.text
     return resp.json()
@@ -27,10 +30,11 @@ def create_completed_scan(client: TestClient) -> dict:
 
 def test_json_report_structure(client: TestClient):
     """Test generating a structured JSON report for a completed scan."""
-    scan = create_completed_scan(client)
+    hdr = auth_headers(client)
+    scan = create_completed_scan(client, headers=hdr)
     scan_id = scan["id"]
 
-    resp = client.get(f"/api/v1/scans/{scan_id}/report")
+    resp = client.get(f"/api/v1/scans/{scan_id}/report", headers=hdr)
     assert resp.status_code == 200, resp.text
     assert "application/json" in resp.headers["content-type"]
     assert f"aisecguard_report_{scan_id[:8]}.json" in resp.headers.get("content-disposition", "")
@@ -51,10 +55,11 @@ def test_json_report_structure(client: TestClient):
 
 def test_pdf_report_export(client: TestClient):
     """Test downloading a PDF report returns application/pdf with valid PDF header."""
-    scan = create_completed_scan(client)
+    hdr = auth_headers(client)
+    scan = create_completed_scan(client, headers=hdr)
     scan_id = scan["id"]
 
-    resp = client.get(f"/api/v1/scans/{scan_id}/report?format=pdf")
+    resp = client.get(f"/api/v1/scans/{scan_id}/report?format=pdf", headers=hdr)
     assert resp.status_code == 200, resp.text
     assert "application/pdf" in resp.headers["content-type"]
     assert f"aisecguard_report_{scan_id[:8]}.pdf" in resp.headers.get("content-disposition", "")
@@ -67,14 +72,16 @@ def test_pdf_report_export(client: TestClient):
 
 def test_report_not_found_scan(client: TestClient):
     """Requesting report for non-existent scan_id returns HTTP 404."""
-    resp = client.get("/api/v1/scans/non-existent-scan-id-00000/report")
+    hdr = auth_headers(client)
+    resp = client.get("/api/v1/scans/non-existent-scan-id-00000/report", headers=hdr)
     assert resp.status_code == 404
     assert "Scan not found" in resp.json()["detail"]
 
 
 def test_report_scan_not_completed(client: TestClient, db):
     """Requesting report for incomplete/running scan returns HTTP 400."""
-    scan = create_completed_scan(client)
+    hdr = auth_headers(client)
+    scan = create_completed_scan(client, headers=hdr)
     scan_id = scan["id"]
 
     # Temporarily set scan status to RUNNING in DB
@@ -83,17 +90,18 @@ def test_report_scan_not_completed(client: TestClient, db):
     db_scan.status = "RUNNING"
     db.commit()
 
-    resp = client.get(f"/api/v1/scans/{scan_id}/report")
+    resp = client.get(f"/api/v1/scans/{scan_id}/report", headers=hdr)
     assert resp.status_code == 400
     assert "not completed yet" in resp.json()["detail"].lower()
 
 
 def test_report_includes_finding_details(client: TestClient):
     """Verify that JSON report includes findings metadata, rules, and severity."""
-    scan = create_completed_scan(client)
+    hdr = auth_headers(client)
+    scan = create_completed_scan(client, headers=hdr)
     scan_id = scan["id"]
 
-    resp = client.get(f"/api/v1/scans/{scan_id}/report?format=json")
+    resp = client.get(f"/api/v1/scans/{scan_id}/report?format=json", headers=hdr)
     assert resp.status_code == 200
     data = resp.json()
     findings = data["findings"]

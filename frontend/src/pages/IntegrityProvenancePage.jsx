@@ -1,324 +1,288 @@
 /**
- * AISecGuard — Integrity & Provenance Page
- * Cryptographic SHA-256 verification, Ed25519 digital signatures, and tamper detection.
+ * AISecGuard — Integrity & Provenance Workspace
+ * Clearly distinguishes:
+ * 1. SHA-256 Hash Calculation (ingestion baseline)
+ * 2. Hash Comparison (disk file vs baseline & expected SHA-256)
+ * 3. Ed25519 Digital Signature Creation (analyst sign-off)
+ * 4. Ed25519 Signature Verification (cryptographic check)
  */
 
-import { useState, useEffect, useMemo } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-  Fingerprint,
-  ShieldCheck,
-  ShieldAlert,
-  KeyRound,
-  CheckCircle2,
   AlertTriangle,
-  Copy,
+  BadgeCheck,
+  CheckCircle2,
+  Eye,
+  Fingerprint,
+  KeyRound,
   RefreshCw,
-  Cpu,
-  Database,
-  FileCode,
-  Archive,
+  ShieldAlert,
+  ShieldCheck,
 } from 'lucide-react';
-import { integrityApi, supplyChainApi, apiErrorMessage } from '../api/client';
+import { apiErrorMessage, integrityApi, supplyChainApi } from '../api/client';
+import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import PaginationControl from '../components/PaginationControl';
+import {
+  CopyHashButton,
+  EmptyState,
+  ErrorState,
+  KpiCard,
+  LoadingState,
+  PageHeader,
+  PageShell,
+  SectionPanel,
+  TypeBadge,
+  formatDateTime,
+} from '../components/ui/AnalystUI';
 
 export default function IntegrityProvenancePage() {
   const navigate = useNavigate();
   const toast = useToast();
+  const { user } = useAuth();
+  const canSign = user?.role !== 'AUDITOR';
 
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
+  const [error, setError] = useState('');
   const [signingId, setSigningId] = useState(null);
+  const [inspectSig, setInspectSig] = useState(null);
   const [currentPage, setCurrentPage] = useState(1);
-  const PAGE_SIZE = 10;
+  const [pageSize, setPageSize] = useState(10);
 
-  const paginatedItems = useMemo(() => {
-    const start = (currentPage - 1) * PAGE_SIZE;
-    return items.slice(start, start + PAGE_SIZE);
-  }, [items, currentPage, PAGE_SIZE]);
-
-  const fetchIntegrity = async () => {
+  const fetchIntegrity = useCallback(async () => {
+    setLoading(true);
+    setError('');
     try {
-      setLoading(true);
-      setError(null);
       const res = await integrityApi.overview();
       setItems(res.data?.items || []);
     } catch (err) {
-      setError(apiErrorMessage(err, 'Failed loading integrity verification status.'));
+      setError(apiErrorMessage(err, 'Failed to load integrity verification records.'));
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     fetchIntegrity();
-  }, []);
-
-  const stats = useMemo(() => {
-    let verified = 0;
-    let signed = 0;
-    let tampered = 0;
-    let unsigned = 0;
-
-    for (const item of items) {
-      if (item.disk_integrity_ok) verified++;
-      else tampered++;
-      if (item.is_signed) signed++;
-      else unsigned++;
-    }
-
-    return {
-      total: items.length,
-      verified,
-      signed,
-      tampered,
-      unsigned,
-    };
-  }, [items]);
+  }, [fetchIntegrity]);
 
   const handleSign = async (artifactId) => {
+    setSigningId(artifactId);
     try {
-      setSigningId(artifactId);
       await supplyChainApi.sign(artifactId);
-      toast.success('Artifact cryptographically approved and signed with Ed25519 key.');
+      toast.success('Artifact signed with Ed25519 server key.');
       await fetchIntegrity();
     } catch (err) {
-      toast.error(apiErrorMessage(err, 'Signing failed. Artifact must be completed scan and meet policy.'));
+      toast.error(apiErrorMessage(err, 'Signing failed (artifact must be scanned and not HIGH/CRITICAL).'));
     } finally {
       setSigningId(null);
     }
   };
 
-  const copyToClipboard = (text) => {
-    navigator.clipboard.writeText(text);
-    toast.success('Hash copied to clipboard!');
+  const handleVerifySignature = async (item) => {
+    try {
+      const res = await supplyChainApi.signature(item.artifact_id);
+      setInspectSig({ item, detail: res.data });
+    } catch (err) {
+      toast.error(apiErrorMessage(err, 'Signature verification failed.'));
+    }
   };
 
-  const getTypeIcon = (type) => {
-    const t = (type || '').toUpperCase();
-    if (t.includes('MODEL')) return <Cpu size={15} className="text-purple-400" />;
-    if (t.includes('DATASET')) return <Database size={15} className="text-pink-400" />;
-    if (t.includes('DEP')) return <FileCode size={15} className="text-amber-400" />;
-    return <Archive size={15} className="text-emerald-400" />;
-  };
+  const paginated = useMemo(() => {
+    const start = (currentPage - 1) * pageSize;
+    return items.slice(start, start + pageSize);
+  }, [items, currentPage, pageSize]);
+
+  const stats = useMemo(() => {
+    let hashMatched = 0;
+    let sigVerified = 0;
+    let tampered = 0;
+    let expectedMismatch = 0;
+
+    for (const i of items) {
+      if (i.disk_integrity_ok) hashMatched++;
+      else tampered++;
+      if (i.expected_sha256 && i.expected_sha256.toLowerCase() !== i.sha256?.toLowerCase()) expectedMismatch++;
+      if (i.is_signed && i.signature_valid) sigVerified++;
+    }
+    return { total: items.length, hashMatched, sigVerified, tampered, expectedMismatch };
+  }, [items]);
 
   return (
-    <div className="page-container animate-fade-in" style={{ padding: '1.5rem', maxWidth: 1400, margin: '0 auto' }}>
-      {/* Header */}
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1.5rem', flexWrap: 'wrap', gap: '1rem' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
-          <div style={{ width: 38, height: 38, borderRadius: 10, background: 'linear-gradient(135deg, #10b981, #0ea5e9)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#fff', boxShadow: '0 4px 14px rgba(16, 185, 129, 0.35)' }}>
-            <Fingerprint size={20} />
-          </div>
-          <div>
-            <h1 style={{ fontSize: '1.45rem', fontWeight: 800, color: 'var(--color-text)', letterSpacing: '-0.02em', margin: 0 }}>
-              Integrity & Provenance
-            </h1>
-            <p style={{ fontSize: '0.82rem', color: 'var(--color-text-muted)', margin: 0, marginTop: '0.15rem' }}>
-              Cryptographic SHA-256 baseline verification, Ed25519 digital signatures, and supply chain anti-tamper.
-            </p>
-          </div>
-        </div>
+    <PageShell>
+      <PageHeader
+        icon={Fingerprint}
+        title="Integrity & Provenance"
+        subtitle="Distinguishes SHA-256 hash calculation, hash comparison, Ed25519 signature creation, and signature verification."
+        tone="#10b981"
+        actions={
+          <button type="button" className="btn btn-secondary" onClick={fetchIntegrity} style={{ fontSize: '0.8rem' }}>
+            <RefreshCw size={14} className={loading ? 'spin' : undefined} />
+            <span>Verify Disk Integrity</span>
+          </button>
+        }
+      />
 
-        <button
-          className="btn btn-ghost"
-          onClick={fetchIntegrity}
-          style={{ fontSize: '0.8rem', padding: '0.45rem 0.85rem', display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}
+      {/* Four Explicit Cryptographic Distinctions */}
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))', gap: '0.85rem', marginBottom: '1.25rem' }}>
+        {[
+          { step: '1. Hash Calculation', desc: 'SHA-256 computed incrementally during upload stream.' },
+          { step: '2. Hash Comparison', desc: 'Compares on-disk file vs. upload digest and expected SHA-256.' },
+          { step: '3. Signature Creation', desc: 'Ed25519 signs approved clean/low/medium scanned artifacts.' },
+          { step: '4. Signature Verification', desc: 'Verifies signature payload against server active/archived public key.' },
+        ].map((card) => (
+          <div key={card.step} className="asg-kpi" style={{ padding: '0.85rem 1rem' }}>
+            <div style={{ fontSize: '0.78rem', fontWeight: 700, color: 'var(--color-text)' }}>{card.step}</div>
+            <div style={{ fontSize: '0.74rem', color: 'var(--color-text-muted)', marginTop: 4, lineHeight: 1.45 }}>{card.desc}</div>
+          </div>
+        ))}
+      </div>
+
+      <div className="asg-kpi-grid">
+        <KpiCard icon={CheckCircle2} label="Disk Hash Matched" value={`${stats.hashMatched}/${stats.total}`} hint="Stored bytes match upload SHA-256" tone="#10b981" />
+        <KpiCard icon={BadgeCheck} label="Signature Verified" value={stats.sigVerified} hint="Valid Ed25519 signature + hash" tone="#3b82f6" />
+        <KpiCard icon={ShieldAlert} label="Tampered Files" value={stats.tampered} hint="Disk bytes changed after upload" tone="#ef4444" />
+        <KpiCard icon={AlertTriangle} label="Expected Hash Mismatch" value={stats.expectedMismatch} hint="Published vs uploaded SHA-256" tone="#f97316" />
+      </div>
+
+      {inspectSig && (
+        <SectionPanel
+          icon={KeyRound}
+          title={`Signature Verification Result · ${inspectSig.item.filename}`}
+          action={<button type="button" className="btn btn-ghost" style={{ fontSize: '0.75rem' }} onClick={() => setInspectSig(null)}>Close</button>}
+          style={{ marginBottom: '1.25rem' }}
         >
-          <RefreshCw size={14} />
-          <span>Verify Hashes</span>
-        </button>
-      </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap', fontSize: '0.82rem' }}>
+            <strong style={{ color: inspectSig.detail.valid ? '#10b981' : '#ef4444' }}>
+              {inspectSig.detail.signed
+                ? inspectSig.detail.valid
+                  ? 'VERIFIED: Ed25519 signature and file digest match.'
+                  : `FAILED: ${(inspectSig.detail.reasons || []).join('; ') || 'Signature invalid'}`
+                : 'NOT SIGNED: No Ed25519 approval signature on record.'}
+            </strong>
+            {inspectSig.detail.signature?.key_id && (
+              <span className="font-mono" style={{ fontSize: '0.76rem', color: 'var(--color-text-muted)' }}>
+                Key: {inspectSig.detail.signature.key_id} ({inspectSig.detail.key_status})
+              </span>
+            )}
+          </div>
+        </SectionPanel>
+      )}
 
-      {/* Metric Cards */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '1rem', marginBottom: '1.5rem' }}>
-        <div className="card" style={{ padding: '1.1rem 1.25rem', border: '1px solid var(--color-border)', borderRadius: 12 }}>
-          <div style={{ fontSize: '0.75rem', fontWeight: 600, color: '#10b981', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-            Hash Verified
-          </div>
-          <div style={{ fontSize: '1.65rem', fontWeight: 800, color: '#10b981', marginTop: '0.3rem' }}>
-            {stats.verified} / {stats.total}
-          </div>
-          <div style={{ fontSize: '0.72rem', color: 'var(--color-text-muted)', marginTop: '0.2rem' }}>
-            Storage match vs ingestion hash
-          </div>
-        </div>
-
-        <div className="card" style={{ padding: '1.1rem 1.25rem', border: '1px solid var(--color-border)', borderRadius: 12 }}>
-          <div style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--color-primary)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-            Digitally Signed
-          </div>
-          <div style={{ fontSize: '1.65rem', fontWeight: 800, color: 'var(--color-primary)', marginTop: '0.3rem' }}>
-            {stats.signed}
-          </div>
-          <div style={{ fontSize: '0.72rem', color: 'var(--color-text-muted)', marginTop: '0.2rem' }}>
-            Ed25519 signed releases
-          </div>
-        </div>
-
-        <div className="card" style={{ padding: '1.1rem 1.25rem', border: '1px solid var(--color-border)', borderRadius: 12 }}>
-          <div style={{ fontSize: '0.75rem', fontWeight: 600, color: '#ef4444', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-            Tampered / Mismatched
-          </div>
-          <div style={{ fontSize: '1.65rem', fontWeight: 800, color: '#ef4444', marginTop: '0.3rem' }}>
-            {stats.tampered}
-          </div>
-          <div style={{ fontSize: '0.72rem', color: 'var(--color-text-muted)', marginTop: '0.2rem' }}>
-            Corrupted or substituted files
-          </div>
-        </div>
-
-        <div className="card" style={{ padding: '1.1rem 1.25rem', border: '1px solid var(--color-border)', borderRadius: 12 }}>
-          <div style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--color-text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-            Unsigned Models
-          </div>
-          <div style={{ fontSize: '1.65rem', fontWeight: 800, color: 'var(--color-text-muted)', marginTop: '0.3rem' }}>
-            {stats.unsigned}
-          </div>
-          <div style={{ fontSize: '0.72rem', color: 'var(--color-text-muted)', marginTop: '0.2rem' }}>
-            Pending analyst sign-off
-          </div>
-        </div>
-      </div>
-
-      {/* Verification Table */}
-      <div className="card" style={{ border: '1px solid var(--color-border)', borderRadius: 12, overflow: 'hidden' }}>
+      <SectionPanel title={`Artifact Integrity Ledger (${items.length})`} noPadding>
         {loading ? (
-          <div style={{ padding: '3rem', textAlign: 'center', color: 'var(--color-text-muted)' }}>
-            <span className="spinner" style={{ width: 28, height: 28, margin: '0 auto 0.75rem' }} />
-            <div>Computing cryptographic hashes…</div>
-          </div>
+          <LoadingState message="Computing & verifying SHA-256 digests…" rows={5} />
         ) : error ? (
-          <div style={{ padding: '2rem', textAlign: 'center', color: '#ef4444' }}>
-            <AlertTriangle size={24} style={{ margin: '0 auto 0.5rem' }} />
-            <div>{error}</div>
-          </div>
+          <ErrorState message={error} onRetry={fetchIntegrity} />
         ) : items.length === 0 ? (
-          <div style={{ padding: '3rem', textAlign: 'center', color: 'var(--color-text-muted)' }}>
-            <Fingerprint size={32} style={{ margin: '0 auto 0.75rem', opacity: 0.4 }} />
-            <div style={{ fontWeight: 600 }}>No artifacts in registry to verify.</div>
-          </div>
+          <EmptyState icon={Fingerprint} title="No artifacts to verify" description="Upload an artifact to compute baseline SHA-256 provenance." />
         ) : (
           <>
             <PaginationControl
               currentPage={currentPage}
               totalItems={items.length}
-              pageSize={PAGE_SIZE}
+              pageSize={pageSize}
               onPageChange={setCurrentPage}
-              itemLabel="integrity records"
+              onPageSizeChange={(sz) => {
+                setPageSize(sz);
+                setCurrentPage(1);
+              }}
+              itemLabel="records"
+              position="top"
             />
             <div style={{ overflowX: 'auto' }}>
-              <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.82rem' }}>
+              <table className="table">
                 <thead>
-                  <tr style={{ borderBottom: '1px solid var(--color-border)', background: 'var(--color-table-header-bg)', color: 'var(--color-text-muted)', fontSize: '0.72rem', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-                    <th style={{ padding: '0.85rem 1rem' }}>Artifact</th>
-                    <th style={{ padding: '0.85rem 1rem' }}>Asset Type</th>
-                    <th style={{ padding: '0.85rem 1rem' }}>SHA-256 Digest</th>
-                    <th style={{ padding: '0.85rem 1rem' }}>Disk Storage Match</th>
-                    <th style={{ padding: '0.85rem 1rem' }}>Ed25519 Signature</th>
-                    <th style={{ padding: '0.85rem 1rem' }}>Integrity Status</th>
-                    <th style={{ padding: '0.85rem 1rem', textAlign: 'right' }}>Actions</th>
+                  <tr>
+                    <th style={{ width: 46 }}>#</th>
+                    <th>Artifact</th>
+                    <th>Type</th>
+                    <th>SHA-256 Digest</th>
+                    <th>Hash Comparison</th>
+                    <th>Ed25519 Signature</th>
+                    <th>Uploaded</th>
+                    <th style={{ textAlign: 'right' }}>Actions</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {paginatedItems.map((item) => (
-                  <tr
-                    key={item.artifact_id}
-                    style={{ borderBottom: '1px solid var(--color-border)', transition: 'background-color 0.15s ease' }}
-                    className="table-row-hover"
-                  >
-                    <td style={{ padding: '0.85rem 1rem', fontWeight: 600, color: 'var(--color-text)' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem' }}>
-                        {getTypeIcon(item.artifact_type)}
-                        <span style={{ maxWidth: 200, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={item.filename}>
-                          {item.filename}
-                        </span>
-                      </div>
-                    </td>
-                    <td style={{ padding: '0.85rem 1rem', color: 'var(--color-text-muted)' }}>
-                      {item.artifact_type}
-                    </td>
-                    <td style={{ padding: '0.85rem 1rem' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
-                        <code style={{ fontSize: '0.72rem', background: 'var(--color-bg)', padding: '0.15rem 0.35rem', borderRadius: 4, border: '1px solid var(--color-border)', color: 'var(--color-text-muted)', maxWidth: 130, overflow: 'hidden', textOverflow: 'ellipsis', display: 'inline-block' }}>
-                          {item.sha256}
-                        </code>
-                        <button
-                          type="button"
-                          onClick={() => copyToClipboard(item.sha256)}
-                          style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--color-text-muted)', padding: 2 }}
-                          title="Copy SHA-256"
-                        >
-                          <Copy size={12} />
-                        </button>
-                      </div>
-                    </td>
-                    <td style={{ padding: '0.85rem 1rem' }}>
-                      {item.disk_integrity_ok ? (
-                        <span style={{ color: '#10b981', display: 'flex', alignItems: 'center', gap: '0.3rem', fontSize: '0.75rem', fontWeight: 600 }}>
-                          <CheckCircle2 size={13} /> Verified
-                        </span>
-                      ) : (
-                        <span style={{ color: '#ef4444', display: 'flex', alignItems: 'center', gap: '0.3rem', fontSize: '0.75rem', fontWeight: 600 }}>
-                          <AlertTriangle size={13} /> Tampered
-                        </span>
-                      )}
-                    </td>
-                    <td style={{ padding: '0.85rem 1rem' }}>
-                      {item.is_signed ? (
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
-                          <ShieldCheck size={14} className="text-emerald-400" />
-                          <span style={{ fontSize: '0.75rem', color: '#10b981', fontWeight: 600 }}>Signed</span>
-                          {item.signer_email && (
-                            <span style={{ fontSize: '0.7rem', color: 'var(--color-text-muted)' }}>({item.signer_email})</span>
+                  {paginated.map((item, idx) => {
+                    const hasMismatch = item.expected_sha256 && item.expected_sha256.toLowerCase() !== item.sha256?.toLowerCase();
+                    return (
+                      <tr key={item.artifact_id}>
+                        <td className="font-mono tabular-nums" style={{ fontSize: '0.75rem', fontWeight: 700, color: 'var(--color-text-muted)' }}>
+                          {(currentPage - 1) * pageSize + idx + 1}
+                        </td>
+                        <td>
+                          <div style={{ fontWeight: 600 }}>{item.filename}</div>
+                          {item.source_url && (
+                            <div style={{ fontSize: '0.7rem', color: 'var(--color-text-muted)' }}>{item.source_url}</div>
                           )}
-                        </div>
-                      ) : (
-                        <span style={{ fontSize: '0.72rem', color: 'var(--color-text-muted)' }}>
-                          Unsigned
-                        </span>
-                      )}
-                    </td>
-                    <td style={{ padding: '0.85rem 1rem' }}>
-                      <span className={`badge badge-${item.status === 'VERIFIED' ? 'low' : item.status === 'TAMPERED' ? 'critical' : 'info'}`} style={{ fontSize: '0.72rem' }}>
-                        {item.status}
-                      </span>
-                    </td>
-                    <td style={{ padding: '0.85rem 1rem', textAlign: 'right' }}>
-                      {!item.is_signed ? (
-                        <button
-                          type="button"
-                          className="btn btn-ghost"
-                          style={{ padding: '0.35rem 0.55rem', fontSize: '0.75rem', color: 'var(--color-primary)' }}
-                          onClick={() => handleSign(item.artifact_id)}
-                          disabled={signingId === item.artifact_id}
-                          title="Sign with Ed25519 key"
-                        >
-                          <KeyRound size={13} />
-                          <span style={{ marginLeft: '0.3rem' }}>{signingId === item.artifact_id ? 'Signing…' : 'Sign'}</span>
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          className="btn btn-ghost"
-                          style={{ padding: '0.35rem 0.55rem', fontSize: '0.75rem' }}
-                          onClick={() => navigate('/supply-chain')}
-                          title="Inspect signature & lineage"
-                        >
-                          Inspect
-                        </button>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </>
-      )}
-      </div>
-    </div>
+                        </td>
+                        <td><TypeBadge type={item.artifact_type} /></td>
+                        <td><CopyHashButton value={item.sha256} truncateLen={12} /></td>
+                        <td>
+                          {!item.disk_integrity_ok ? (
+                            <span style={{ color: '#ef4444', fontWeight: 700, fontSize: '0.76rem' }}>Disk Tampered</span>
+                          ) : hasMismatch ? (
+                            <span style={{ color: '#f97316', fontWeight: 700, fontSize: '0.76rem' }}>Expected Hash Mismatch</span>
+                          ) : (
+                            <span style={{ color: '#10b981', fontWeight: 700, fontSize: '0.76rem' }}>Matched</span>
+                          )}
+                        </td>
+                        <td>
+                          {item.is_signed ? (
+                            item.signature_valid ? (
+                              <span style={{ color: '#10b981', fontWeight: 700, fontSize: '0.76rem' }}>
+                                Valid ({item.key_id})
+                              </span>
+                            ) : (
+                              <span style={{ color: '#ef4444', fontWeight: 700, fontSize: '0.76rem' }}>Invalid Signature</span>
+                            )
+                          ) : (
+                            <span style={{ color: 'var(--color-text-muted)', fontSize: '0.76rem' }}>Unsigned</span>
+                          )}
+                        </td>
+                        <td style={{ fontSize: '0.76rem', color: 'var(--color-text-muted)' }}>{formatDateTime(item.uploaded_at)}</td>
+                        <td style={{ textAlign: 'right' }}>
+                          <div style={{ display: 'inline-flex', gap: '0.35rem' }}>
+                            <button type="button" className="btn btn-ghost" style={{ padding: '0.28rem 0.55rem', fontSize: '0.74rem' }} onClick={() => handleVerifySignature(item)}>
+                              <ShieldCheck size={13} /> Verify
+                            </button>
+                            <button type="button" className="btn btn-ghost" style={{ padding: '0.28rem 0.5rem', fontSize: '0.74rem' }} onClick={() => navigate(`/artifacts/${item.artifact_id}`)}>
+                              <Eye size={13} />
+                            </button>
+                            {canSign && !item.signature_valid && item.disk_integrity_ok && (
+                              <button
+                                type="button"
+                                className="btn btn-primary"
+                                style={{ padding: '0.28rem 0.6rem', fontSize: '0.74rem' }}
+                                disabled={signingId === item.artifact_id}
+                                onClick={() => handleSign(item.artifact_id)}
+                              >
+                                <KeyRound size={12} /> {signingId === item.artifact_id ? 'Signing…' : 'Sign'}
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+            <PaginationControl
+              currentPage={currentPage}
+              totalItems={items.length}
+              pageSize={pageSize}
+              onPageChange={setCurrentPage}
+              itemLabel="records"
+              position="bottom"
+            />
+          </>
+        )}
+      </SectionPanel>
+    </PageShell>
   );
 }

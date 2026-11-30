@@ -31,6 +31,7 @@ from app.models.signature import ArtifactSignature
 from app.models.user import User
 from app.services.queries import latest_completed_scan, latest_signature, plain
 from app.utils.hashing import compute_sha256_file
+from app.utils.datetime_utils import utc_isoformat
 
 ALGORITHM = "Ed25519"
 _key_cache: dict[str, Ed25519PrivateKey] = {}
@@ -280,7 +281,7 @@ def sign_artifact(db: Session, artifact: Artifact, user: User) -> ArtifactSignat
             "sha256": artifact.sha256,
             "scan_id": scan.id,
             "risk_level": plain(scan.risk_level),
-            "signed_at": signed_at.isoformat(),
+            "signed_at": utc_isoformat(signed_at),
             "key_id": current_kid,
         },
         sort_keys=True,

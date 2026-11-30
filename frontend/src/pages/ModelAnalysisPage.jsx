@@ -1,257 +1,377 @@
 /**
- * AISecGuard — Model Analysis Page
- * Dedicated security inspection center for AI Model files (PyTorch, Pickle, SafeTensors, ONNX).
+ * AISecGuard — Model Security Analysis Workspace
+ * Static inspection view for AI models (.pkl, .pt, .pth, .safetensors, .onnx, .h5, .joblib, .bin, .zip).
+ * Never deserializes or executes untrusted model files.
  */
 
-import { useState, useEffect, useMemo } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Cpu,
-  Search,
-  ShieldCheck,
-  ShieldAlert,
-  AlertTriangle,
-  Play,
+  Eye,
   FileCode,
-  CheckCircle2,
-  Lock,
-  Code2,
+  Play,
+  RefreshCw,
+  Search,
+  ShieldAlert,
+  ShieldCheck,
   Terminal,
+  UploadCloud,
 } from 'lucide-react';
-import { artifactsApi, scansApi, apiErrorMessage } from '../api/client';
+import { apiErrorMessage, artifactsApi, findingsApi, scansApi, systemApi } from '../api/client';
+import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
+import PaginationControl from '../components/PaginationControl';
+import {
+  CopyHashButton,
+  EmptyState,
+  ErrorState,
+  KpiCard,
+  LoadingState,
+  PageHeader,
+  PageShell,
+  RiskBadge,
+  SectionPanel,
+  SeverityBadge,
+  StaticAnalysisBanner,
+  StatusBadge,
+  formatBytes,
+  formatScore,
+} from '../components/ui/AnalystUI';
+
+function getFormatSafety(ext) {
+  const e = (ext || '').toLowerCase();
+  if (e === '.safetensors') return { label: 'SafeTensors (Zero-Exec Header)', color: '#10b981' };
+  if (e === '.onnx') return { label: 'ONNX Protobuf Graph', color: '#0ea5e9' };
+  if (e === '.pt' || e === '.pth') return { label: 'PyTorch Archive (ZIP + Pickle check)', color: '#f97316' };
+  if (e === '.pkl' || e === '.pickle' || e === '.joblib') return { label: 'Pickle Serialization (High Risk Format)', color: '#ef4444' };
+  if (e === '.zip') return { label: 'HF / Archive Bundle', color: '#6366f1' };
+  return { label: e || 'Model Binary', color: '#64748b' };
+}
 
 export default function ModelAnalysisPage() {
   const navigate = useNavigate();
   const toast = useToast();
+  const { user } = useAuth();
+  const canScan = user?.role !== 'AUDITOR';
 
   const [models, setModels] = useState([]);
+  const [scansByArtifact, setScansByArtifact] = useState({});
+  const [modelFindings, setModelFindings] = useState([]);
+  const [supportedExts, setSupportedExts] = useState(['.pkl', '.joblib', '.h5', '.pt', '.pth', '.onnx', '.bin', '.safetensors', '.zip']);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
-  const [searchQuery, setSearchQuery] = useState('');
+  const [error, setError] = useState('');
 
-  const fetchModels = async () => {
+  const [searchQuery, setSearchQuery] = useState('');
+  const [severityFilter, setSeverityFilter] = useState('ALL');
+  const [selectedFinding, setSelectedFinding] = useState(null);
+  const [modelsPage, setModelsPage] = useState(1);
+  const [modelsPageSize, setModelsPageSize] = useState(10);
+  const [findingsPage, setFindingsPage] = useState(1);
+  const [findingsPageSize, setFindingsPageSize] = useState(10);
+
+  const loadData = useCallback(async () => {
+    setLoading(true);
+    setError('');
     try {
-      setLoading(true);
-      setError(null);
-      const res = await artifactsApi.list({ limit: 100 });
-      const allArts = res.data?.artifacts || [];
-      const modelArts = allArts.filter(
-        (a) => (a.artifact_type || '').toUpperCase() === 'MODEL' ||
-               ['.pt', '.pth', '.pkl', '.bin', '.onnx', '.h5', '.safetensors'].some((ext) =>
-                 a.original_filename?.toLowerCase().endsWith(ext)
-               )
+      const [artRes, scanRes, findRes, sysRes] = await Promise.all([
+        artifactsApi.list({ artifact_type: 'MODEL', limit: 200 }),
+        scansApi.list({ scan_type: 'MODEL', limit: 200 }),
+        findingsApi.list({ limit: 250 }),
+        systemApi.info().catch(() => null),
+      ]);
+
+      const arts = artRes.data?.artifacts || [];
+      setModels(arts);
+
+      const latestMap = {};
+      for (const s of scanRes.data?.scans || []) {
+        if (!latestMap[s.artifact_id]) latestMap[s.artifact_id] = s;
+      }
+      setScansByArtifact(latestMap);
+
+      const modelScanIds = new Set((scanRes.data?.scans || []).map((s) => s.id));
+      const relevantFindings = (findRes.data?.findings || []).filter(
+        (f) => modelScanIds.has(f.scan_id) || (f.rule_id || '').startsWith('MODEL-')
       );
-      setModels(modelArts);
+      setModelFindings(relevantFindings);
+
+      const modelScanner = sysRes?.data?.scanners?.find((s) => s.artifact_type === 'MODEL');
+      if (modelScanner?.extensions?.length) setSupportedExts(modelScanner.extensions);
     } catch (err) {
-      setError(apiErrorMessage(err, 'Failed loading model inventory.'));
+      setError(apiErrorMessage(err, 'Failed to load model analysis workspace.'));
     } finally {
       setLoading(false);
     }
-  };
-
-  useEffect(() => {
-    fetchModels();
   }, []);
 
-  const handleScan = async (id) => {
+  useEffect(() => {
+    loadData();
+  }, [loadData]);
+
+  const handleScan = async (artifactId) => {
     try {
-      toast.info('Triggering model AST inspection...');
-      const res = await scansApi.create(id);
+      toast.info('Triggering zero-execution model scan…');
+      const res = await scansApi.create(artifactId);
       navigate(`/scans/${res.data.id}/progress`);
     } catch (err) {
-      toast.error(apiErrorMessage(err, 'Failed to trigger scan.'));
+      toast.error(apiErrorMessage(err, 'Unable to start model scan.'));
     }
   };
 
   const filteredModels = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return models;
-    return models.filter(
-      (m) =>
-        m.original_filename?.toLowerCase().includes(q) ||
-        m.sha256?.toLowerCase().includes(q)
-    );
-  }, [models, searchQuery]);
+    return models.filter((m) => {
+      const latest = scansByArtifact[m.id];
+      if (severityFilter !== 'ALL' && (latest?.risk_level || '').toUpperCase() !== severityFilter) return false;
+      if (!q) return true;
+      return m.original_filename?.toLowerCase().includes(q) || m.sha256?.toLowerCase().includes(q);
+    });
+  }, [models, scansByArtifact, searchQuery, severityFilter]);
+
+  useEffect(() => {
+    setModelsPage(1);
+  }, [searchQuery, severityFilter, modelsPageSize]);
+
+  const paginatedModels = useMemo(() => {
+    const start = (modelsPage - 1) * modelsPageSize;
+    return filteredModels.slice(start, start + modelsPageSize);
+  }, [filteredModels, modelsPage, modelsPageSize]);
+
+  const paginatedModelFindings = useMemo(() => {
+    const start = (findingsPage - 1) * findingsPageSize;
+    return modelFindings.slice(start, start + findingsPageSize);
+  }, [modelFindings, findingsPage, findingsPageSize]);
+
+  const opcodeFindings = modelFindings.filter((f) => ['MODEL-001', 'MODEL-002', 'MODEL-003', 'MODEL-012'].includes(f.rule_id));
+  const quarantinedCount = models.filter((m) => m.status === 'QUARANTINED').length;
+  const highCritCount = models.filter((m) => ['CRITICAL', 'HIGH'].includes((scansByArtifact[m.id]?.risk_level || '').toUpperCase())).length;
 
   return (
-    <div className="page-container animate-fade-in" style={{ padding: '1.5rem', maxWidth: 1400, margin: '0 auto' }}>
-      {/* Header */}
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1.5rem', flexWrap: 'wrap', gap: '1rem' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
-          <div style={{ width: 38, height: 38, borderRadius: 10, background: 'linear-gradient(135deg, #7c3aed, #ec4899)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#fff', boxShadow: '0 4px 14px rgba(124, 58, 237, 0.35)' }}>
-            <Cpu size={20} />
-          </div>
-          <div>
-            <h1 style={{ fontSize: '1.45rem', fontWeight: 800, color: 'var(--color-text)', letterSpacing: '-0.02em', margin: 0 }}>
-              Model Security Analysis
-            </h1>
-            <p style={{ fontSize: '0.82rem', color: 'var(--color-text-muted)', margin: 0, marginTop: '0.15rem' }}>
-              Deep static bytecode inspection, PyTorch unpickler AST checks, and backdoor detection.
-            </p>
-          </div>
-        </div>
+    <PageShell>
+      <PageHeader
+        icon={Cpu}
+        title="Model Security Analysis"
+        subtitle="Static Pickle opcode disassembly, PyTorch ZIP inspection, SafeTensors header checks, and ONNX graph validation."
+        tone="#6366f1"
+        actions={
+          <>
+            <button type="button" className="btn btn-ghost" onClick={loadData} style={{ fontSize: '0.8rem' }}>
+              <RefreshCw size={14} className={loading ? 'spin' : undefined} /> Refresh
+            </button>
+            {canScan && (
+              <button type="button" className="btn btn-primary" onClick={() => navigate('/upload')} style={{ fontSize: '0.8rem' }}>
+                <UploadCloud size={15} /> Scan Model
+              </button>
+            )}
+          </>
+        }
+      />
 
-        <button
-          className="btn btn-primary"
-          onClick={() => navigate('/upload')}
-          style={{ fontSize: '0.82rem', padding: '0.5rem 1rem' }}
-        >
-          Scan New Model
-        </button>
+      <StaticAnalysisBanner>
+        <strong style={{ color: 'var(--color-text)' }}>Never Deserialized:</strong> Pickle, Joblib, and PyTorch archives are disassembled statically via Python <code className="font-mono">pickletools</code> without calling <code className="font-mono">pickle.load()</code> or <code className="font-mono">torch.load()</code>. Supported extensions: <span className="font-mono">{supportedExts.join(', ')}</span>.
+      </StaticAnalysisBanner>
+
+      <div className="asg-kpi-grid">
+        <KpiCard icon={Cpu} label="Ingested Models" value={models.length} hint={`${supportedExts.length} supported formats`} tone="#6366f1" />
+        <KpiCard icon={Terminal} label="Serialization / Opcode Flags" value={opcodeFindings.length} hint="MODEL-001/002/003/012 findings" tone="#ef4444" />
+        <KpiCard icon={ShieldAlert} label="High / Critical Models" value={highCritCount} hint="Latest scan HIGH or CRITICAL" tone="#f97316" />
+        <KpiCard icon={ShieldCheck} label="Quarantined Models" value={quarantinedCount} hint="Isolated in vault" tone="#dc2626" />
       </div>
 
-      {/* Heuristic Capabilities Banner */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '1rem', marginBottom: '1.5rem' }}>
-        <div className="card" style={{ padding: '1.1rem 1.25rem', border: '1px solid var(--color-border)', borderRadius: 12 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', color: '#a855f7', fontWeight: 700, fontSize: '0.85rem', marginBottom: '0.35rem' }}>
-            <Terminal size={16} />
-            <span>Pickle AST Bytecode Sandbox</span>
-          </div>
-          <p style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', margin: 0, lineHeight: 1.5 }}>
-            Intercepts <code style={{ color: '#ec4899' }}>GLOBAL</code> opcodes attempting <code style={{ color: '#ec4899' }}>os.system</code>, <code style={{ color: '#ec4899' }}>subprocess.Popen</code>, or socket connections without executing untrusted weights.
-          </p>
+      {/* Filters */}
+      <div className="asg-toolbar">
+        <div className="asg-filter-pills">
+          {['ALL', 'CRITICAL', 'HIGH', 'MEDIUM', 'LOW'].map((s) => (
+            <button key={s} type="button" onClick={() => setSeverityFilter(s)} className={`asg-pill ${severityFilter === s ? 'asg-pill--active' : ''}`}>
+              {s === 'ALL' ? 'All Risk Tiers' : s}
+            </button>
+          ))}
         </div>
-
-        <div className="card" style={{ padding: '1.1rem 1.25rem', border: '1px solid var(--color-border)', borderRadius: 12 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', color: '#0ea5e9', fontWeight: 700, fontSize: '0.85rem', marginBottom: '0.35rem' }}>
-            <Lock size={16} />
-            <span>Format Safety Rating</span>
-          </div>
-          <p style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', margin: 0, lineHeight: 1.5 }}>
-            Evaluates format resilience (SafeTensors is immune to arbitrary deserialization; legacy Pickle/PyTorch carries inherent RCE vulnerability).
-          </p>
-        </div>
-
-        <div className="card" style={{ padding: '1.1rem 1.25rem', border: '1px solid var(--color-border)', borderRadius: 12 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', color: '#10b981', fontWeight: 700, fontSize: '0.85rem', marginBottom: '0.35rem' }}>
-            <CheckCircle2 size={16} />
-            <span>Zero Weight Execution</span>
-          </div>
-          <p style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', margin: 0, lineHeight: 1.5 }}>
-            100% passive static stream inspection. Analysis never invokes <code style={{ color: '#10b981' }}>torch.load()</code> or python <code style={{ color: '#10b981' }}>pickle.loads()</code> directly.
-          </p>
+        <div style={{ position: 'relative', width: 280, maxWidth: '100%' }}>
+          <Search size={14} style={{ position: 'absolute', left: '0.75rem', top: '50%', transform: 'translateY(-50%)', color: 'var(--color-text-muted)' }} />
+          <input
+            type="text"
+            className="input"
+            placeholder="Search model filename or SHA-256…"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            style={{ paddingLeft: '2.1rem', paddingTop: '0.38rem', paddingBottom: '0.38rem', fontSize: '0.8rem' }}
+          />
         </div>
       </div>
 
-      {/* Model Inventory */}
-      <div className="card" style={{ padding: '1rem', border: '1px solid var(--color-border)', borderRadius: 12 }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1rem', flexWrap: 'wrap', gap: '0.75rem' }}>
-          <h2 style={{ fontSize: '1rem', fontWeight: 700, margin: 0, color: 'var(--color-text)' }}>
-            Ingested AI Models ({filteredModels.length})
-          </h2>
-
-          <div style={{ position: 'relative', width: 280, maxWidth: '100%' }}>
-            <Search size={14} style={{ position: 'absolute', left: '0.75rem', top: '50%', transform: 'translateY(-50%)', color: 'var(--color-text-muted)' }} />
-            <input
-              type="text"
-              placeholder="Search model name or hash..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              style={{
-                width: '100%',
-                paddingLeft: '2.1rem',
-                paddingRight: '0.75rem',
-                paddingTop: '0.4rem',
-                paddingBottom: '0.4rem',
-                fontSize: '0.8rem',
-                background: 'var(--color-bg)',
-                border: '1px solid var(--color-border)',
-                borderRadius: 8,
-                color: 'var(--color-text)',
-                outline: 'none',
-              }}
+      <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1.45fr) minmax(min(100%, 300px), 1fr)', gap: '1.25rem', alignItems: 'start' }} className="dashboard-main-grid">
+        <SectionPanel title={`Model Artifacts (${filteredModels.length})`} subtitle="Latest scan status, format resilience, and integrity hash" noPadding>
+          {loading ? (
+            <LoadingState message="Loading model inventory…" rows={5} />
+          ) : error ? (
+            <ErrorState message={error} onRetry={loadData} />
+          ) : filteredModels.length === 0 ? (
+            <EmptyState
+              icon={Cpu}
+              title="No model artifacts found"
+              description="Upload a .pkl, .pt, .pth, .safetensors, .onnx, or .zip bundle to inspect serialization risks."
             />
-          </div>
-        </div>
-
-        {loading ? (
-          <div style={{ padding: '3rem', textAlign: 'center', color: 'var(--color-text-muted)' }}>
-            <span className="spinner" style={{ width: 28, height: 28, margin: '0 auto 0.75rem' }} />
-            <div>Loading AI models…</div>
-          </div>
-        ) : filteredModels.length === 0 ? (
-          <div style={{ padding: '3rem', textAlign: 'center', color: 'var(--color-text-muted)' }}>
-            <Cpu size={32} style={{ margin: '0 auto 0.75rem', opacity: 0.4 }} />
-            <div style={{ fontWeight: 600 }}>No AI models uploaded yet.</div>
-            <p style={{ fontSize: '0.8rem', marginTop: '0.25rem' }}>Upload a .pt, .pkl, or .onnx model in Upload & Scan to analyze it.</p>
-          </div>
-        ) : (
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))', gap: '1rem' }}>
-            {filteredModels.map((m) => {
-              const ext = m.file_extension?.toLowerCase() || '';
-              const isSafeFormat = ext === '.safetensors';
-              return (
-                <div
-                  key={m.id}
-                  style={{
-                    background: 'var(--color-table-header-bg)',
-                    border: '1px solid var(--color-border)',
-                    borderRadius: 12,
-                    padding: '1.25rem',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    justifyContent: 'space-between',
-                    transition: 'all 0.2s ease',
-                  }}
-                  className="card-hover-border"
-                >
-                  <div>
-                    <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '0.5rem', marginBottom: '0.75rem' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', minWidth: 0 }}>
-                        <div style={{ width: 32, height: 32, borderRadius: 8, background: 'rgba(124, 58, 237, 0.15)', color: '#a855f7', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
-                          <Cpu size={18} />
-                        </div>
-                        <div style={{ overflow: 'hidden' }}>
-                          <div style={{ fontWeight: 700, fontSize: '0.88rem', color: 'var(--color-text)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }} title={m.original_filename}>
-                            {m.original_filename}
-                          </div>
+          ) : (
+            <>
+              <PaginationControl
+                currentPage={modelsPage}
+                totalItems={filteredModels.length}
+                pageSize={modelsPageSize}
+                onPageChange={setModelsPage}
+                onPageSizeChange={setModelsPageSize}
+                itemLabel="models"
+                position="top"
+              />
+              <div style={{ overflowX: 'auto' }}>
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th style={{ width: 46 }}>#</th>
+                      <th>Model File</th>
+                      <th>Format Safety</th>
+                      <th>SHA-256</th>
+                      <th>Risk</th>
+                      <th>Status</th>
+                      <th style={{ textAlign: 'right' }}>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {paginatedModels.map((m, idx) => {
+                      const latest = scansByArtifact[m.id];
+                      const safety = getFormatSafety(m.file_extension);
+                      return (
+                        <tr key={m.id}>
+                          <td className="font-mono tabular-nums" style={{ fontSize: '0.75rem', fontWeight: 700, color: 'var(--color-text-muted)' }}>
+                            {(modelsPage - 1) * modelsPageSize + idx + 1}
+                          </td>
+                        <td>
+                          <div style={{ fontWeight: 600 }}>{m.original_filename}</div>
                           <div style={{ fontSize: '0.72rem', color: 'var(--color-text-muted)' }}>
-                            {(m.file_size / (1024 * 1024)).toFixed(2)} MB • {m.file_extension || 'Model'}
+                            {formatBytes(m.file_size)} · {m.file_extension}
                           </div>
+                        </td>
+                        <td>
+                          <span style={{ fontSize: '0.75rem', fontWeight: 600, color: safety.color }}>{safety.label}</span>
+                        </td>
+                        <td><CopyHashButton value={m.sha256} truncateLen={10} /></td>
+                        <td>
+                          {latest ? (
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                              <RiskBadge level={latest.risk_level} compact />
+                              <span className="font-mono" style={{ fontSize: '0.72rem', fontWeight: 700 }}>{formatScore(latest.risk_score)}</span>
+                            </div>
+                          ) : (
+                            <span style={{ fontSize: '0.74rem', color: 'var(--color-text-muted)' }}>Not scanned</span>
+                          )}
+                        </td>
+                        <td><StatusBadge status={m.status} /></td>
+                        <td style={{ textAlign: 'right' }}>
+                          <div style={{ display: 'inline-flex', gap: '0.35rem' }}>
+                            {latest && (
+                              <button type="button" className="btn btn-ghost" style={{ padding: '0.28rem 0.55rem', fontSize: '0.74rem' }} onClick={() => navigate(`/scans/${latest.id}`)}>
+                                <Eye size={13} /> Report
+                              </button>
+                            )}
+                            {canScan && (
+                              <button type="button" className="btn btn-secondary" style={{ padding: '0.28rem 0.55rem', fontSize: '0.74rem' }} onClick={() => handleScan(m.id)}>
+                                <Play size={12} /> Scan
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  </tbody>
+                </table>
+              </div>
+              <PaginationControl
+                currentPage={modelsPage}
+                totalItems={filteredModels.length}
+                pageSize={modelsPageSize}
+                onPageChange={setModelsPage}
+                itemLabel="models"
+                position="bottom"
+              />
+            </>
+          )}
+        </SectionPanel>
+
+        <SectionPanel title={`Model Findings Feed (${modelFindings.length})`} subtitle="Opcode, callable, and format serialization indicators" noPadding>
+          {modelFindings.length === 0 ? (
+            <EmptyState icon={ShieldCheck} title="No model findings" description="Scanned models have not triggered serialization or opcode rules." tone="#10b981" />
+          ) : (
+            <>
+              <PaginationControl
+                currentPage={findingsPage}
+                totalItems={modelFindings.length}
+                pageSize={findingsPageSize}
+                onPageChange={setFindingsPage}
+                onPageSizeChange={(sz) => {
+                  setFindingsPageSize(sz);
+                  setFindingsPage(1);
+                }}
+                itemLabel="findings"
+                position="top"
+              />
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.55rem', padding: '0.85rem' }}>
+                {paginatedModelFindings.map((f, idx) => {
+                  const active = selectedFinding?.id === f.id;
+                  const rowNum = (findingsPage - 1) * findingsPageSize + idx + 1;
+                  return (
+                    <div
+                      key={f.id}
+                      onClick={() => setSelectedFinding(active ? null : f)}
+                      style={{
+                        padding: '0.7rem 0.85rem',
+                        borderRadius: 9,
+                        border: `1px solid ${active ? 'var(--color-primary)' : 'var(--color-border)'}`,
+                        background: 'var(--color-card-subtle-bg)',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+                          <span className="font-mono" style={{ fontSize: '0.72rem', fontWeight: 700, color: 'var(--color-text-muted)' }}>#{rowNum}</span>
+                          <span className="font-mono" style={{ fontSize: '0.72rem', fontWeight: 700, color: 'var(--color-primary)' }}>{f.rule_id}</span>
                         </div>
+                        <SeverityBadge level={f.severity} compact />
                       </div>
-                      <span className={`badge badge-${m.status === 'QUARANTINED' ? 'critical' : m.status === 'SCANNED' ? 'low' : 'info'}`} style={{ fontSize: '0.7rem' }}>
-                        {m.status}
-                      </span>
+                    <div style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--color-text)', marginTop: 4 }}>{f.title}</div>
+                    {active && (
+                      <div style={{ marginTop: '0.6rem', paddingTop: '0.6rem', borderTop: '1px solid var(--color-border)', fontSize: '0.76rem' }}>
+                        <p style={{ color: 'var(--color-text-muted)', marginBottom: 6 }}>{f.description}</p>
+                        {f.evidence && (
+                          <pre style={{ background: 'var(--color-code-bg)', padding: '0.5rem', borderRadius: 6, overflowX: 'auto', fontSize: '0.72rem', marginBottom: 6 }}>
+                            {f.evidence}
+                          </pre>
+                        )}
+                        {f.recommendation && <div style={{ color: '#10b981', fontWeight: 600 }}>{f.recommendation}</div>}
+                        {f.scan_id && (
+                          <button type="button" className="btn btn-ghost" style={{ marginTop: 6, fontSize: '0.72rem', padding: '0.2rem 0.5rem' }} onClick={(e) => { e.stopPropagation(); navigate(`/scans/${f.scan_id}`); }}>
+                            <FileCode size={12} /> Open Scan Report
+                          </button>
+                        )}
+                      </div>
+                    )}
                     </div>
-
-                    <div style={{ background: 'var(--color-bg)', padding: '0.65rem 0.75rem', borderRadius: 8, border: '1px solid var(--color-border)', marginBottom: '1rem', fontSize: '0.72rem' }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.25rem' }}>
-                        <span style={{ color: 'var(--color-text-muted)' }}>Format Safety:</span>
-                        <span style={{ fontWeight: 600, color: isSafeFormat ? '#10b981' : '#f97316' }}>
-                          {isSafeFormat ? 'Safe (No Pickle)' : 'Pickle Based (Inspect)'}
-                        </span>
-                      </div>
-                      <div style={{ color: 'var(--color-text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        SHA-256: {m.sha256}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', borderTop: '1px solid var(--color-border)', paddingTop: '0.75rem' }}>
-                    <button
-                      className="btn btn-ghost"
-                      style={{ fontSize: '0.75rem', padding: '0.35rem 0.65rem' }}
-                      onClick={() => navigate('/artifacts')}
-                    >
-                      Registry Details
-                    </button>
-                    <button
-                      className="btn btn-primary"
-                      style={{ fontSize: '0.75rem', padding: '0.35rem 0.75rem', display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}
-                      onClick={() => handleScan(m.id)}
-                    >
-                      <Play size={12} />
-                      <span>Run AST Scan</span>
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
+                  );
+                })}
+              </div>
+              <PaginationControl
+                currentPage={findingsPage}
+                totalItems={modelFindings.length}
+                pageSize={findingsPageSize}
+                onPageChange={setFindingsPage}
+                itemLabel="findings"
+                position="bottom"
+              />
+            </>
+          )}
+        </SectionPanel>
       </div>
-    </div>
+    </PageShell>
   );
 }

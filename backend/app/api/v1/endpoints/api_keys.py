@@ -21,6 +21,7 @@ from app.db.session import get_db
 from app.models.api_key import ApiKey
 from app.models.user import User
 from app.services import api_key_service
+from app.utils.datetime_utils import UtcDatetime
 
 router = APIRouter(prefix="/api/v1/api-keys")  # own prefix: POST/GET at the bare path
 
@@ -41,9 +42,9 @@ class ApiKeyOut(BaseModel):
     id: str
     name: str
     prefix: str
-    created_at: datetime
-    last_used_at: datetime | None = None
-    revoked_at: datetime | None = None
+    created_at: UtcDatetime
+    last_used_at: UtcDatetime | None = None
+    revoked_at: UtcDatetime | None = None
 
     model_config = {"from_attributes": True}
 

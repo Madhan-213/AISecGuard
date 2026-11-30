@@ -2,8 +2,8 @@
 AISecGuard — ActivityLog Pydantic Schemas
 """
 
-from datetime import datetime
 from pydantic import BaseModel, ConfigDict
+from app.utils.datetime_utils import UtcDatetime
 
 
 class ActivityLogResponse(BaseModel):
@@ -17,7 +17,7 @@ class ActivityLogResponse(BaseModel):
     entity_id: str | None = None
     details: str | None = None
     ip_address: str | None = None
-    created_at: datetime
+    created_at: UtcDatetime
 
 
 class ActivityLogCreate(BaseModel):

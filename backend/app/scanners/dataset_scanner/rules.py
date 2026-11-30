@@ -148,7 +148,7 @@ RULE_HIGH_MISSING_VALUES = DatasetRule(
 )
 
 RULE_CELL_FORMULA_INJECTION = DatasetRule(
-    rule_id="DATA-012",
+    rule_id="DATA-015",
     title="Cell-level formula injection detected",
     finding_type=FindingType.STRUCTURAL_ANOMALY,
     severity=FindingSeverity.HIGH,

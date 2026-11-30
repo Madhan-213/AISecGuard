@@ -81,3 +81,28 @@ class UserRole(str, enum.Enum):
     USER = "USER"
     AUDITOR = "AUDITOR"
 
+
+class InvestigationStatus(str, enum.Enum):
+    """Analyst workflow status for investigating a security finding."""
+    OPEN = "OPEN"
+    UNDER_INVESTIGATION = "UNDER_INVESTIGATION"
+    REMEDIATION_REQUIRED = "REMEDIATION_REQUIRED"
+    RESOLVED = "RESOLVED"
+    FALSE_POSITIVE = "FALSE_POSITIVE"
+
+
+class RemediationStatus(str, enum.Enum):
+    """Lifecycle status of remediation actions on a finding."""
+    NOT_STARTED = "NOT_STARTED"
+    REQUIRED = "REQUIRED"
+    COMPLETED = "COMPLETED"
+
+
+class VerificationStatus(str, enum.Enum):
+    """Re-scan verification status backed by actual subsequent scans."""
+    UNVERIFIED = "UNVERIFIED"
+    PENDING_RESCAN = "PENDING_RESCAN"
+    VERIFIED = "VERIFIED"
+    STILL_DETECTED = "STILL_DETECTED"
+
+

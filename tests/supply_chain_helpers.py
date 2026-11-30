@@ -18,18 +18,36 @@ def auth_headers(client: TestClient, email: str = "engine_tester@example.com", r
     return {"Authorization": f"Bearer {token}"}
 
 
-def upload(client: TestClient, filename: str, content: bytes, **form) -> dict:
+def _resolve_headers(client: TestClient, headers: dict | None) -> dict:
+    if headers is not None:
+        return headers
+    from app.core.config import settings
+    if getattr(settings, "NO_LOGIN_REQUIRED", True):
+        return {}
+    cached = getattr(client, "_default_auth_headers", None)
+    if cached is None:
+        cached = auth_headers(client)
+        setattr(client, "_default_auth_headers", cached)
+    return cached
+
+
+def upload(client: TestClient, filename: str, content: bytes, headers: dict | None = None, **form) -> dict:
     resp = client.post(
         "/api/v1/artifacts/upload",
         files={"file": (filename, io.BytesIO(content), "application/octet-stream")},
         data=form,
+        headers=_resolve_headers(client, headers),
     )
     assert resp.status_code == 201, resp.text
     return resp.json()
 
 
-def scan(client: TestClient, artifact_id: str) -> dict:
-    resp = client.post("/api/v1/scans", json={"artifact_id": artifact_id})
+def scan(client: TestClient, artifact_id: str, headers: dict | None = None) -> dict:
+    resp = client.post(
+        "/api/v1/scans",
+        json={"artifact_id": artifact_id},
+        headers=_resolve_headers(client, headers),
+    )
     assert resp.status_code == 201, resp.text
     return resp.json()
 

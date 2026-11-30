@@ -143,7 +143,7 @@ def test_scan_cell_formula_injection_csv():
 
     try:
         result = scan_dataset_file(temp_path)
-        formula_findings = [f for f in result.findings if f.rule_id == "DATA-012"]
+        formula_findings = [f for f in result.findings if f.rule_id == "DATA-015"]
         assert len(formula_findings) == 1
         assert formula_findings[0].severity.value == "HIGH"
         assert "=cmd|" in formula_findings[0].evidence

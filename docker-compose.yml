@@ -4,7 +4,7 @@
 # Quickstart (Frontend UI + FastAPI Backend on Port 8000):
 #   docker compose up -d
 #   Visit: http://localhost:8000
-#c
+#
 # Stop and remove containers:
 #   docker compose down
 #

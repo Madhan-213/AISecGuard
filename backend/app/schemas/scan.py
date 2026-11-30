@@ -3,10 +3,10 @@ AISecGuard — Scan & Finding Pydantic Schemas
 Week 3: Request/response models for scan and finding API endpoints.
 """
 
-from datetime import datetime
 from typing import Optional
 from pydantic import BaseModel, ConfigDict
 from app.models.enums import ScanStatus, RiskLevel, FindingType, FindingSeverity
+from app.utils.datetime_utils import UtcDatetime
 
 
 class ScanRequest(BaseModel):
@@ -27,7 +27,8 @@ class FindingResponse(BaseModel):
     description: str
     evidence: Optional[str] = None
     recommendation: Optional[str] = None
-    created_at: datetime
+    created_at: UtcDatetime
+    investigation_status: Optional[str] = "OPEN"
 
 
 class ScanResponse(BaseModel):
@@ -40,10 +41,15 @@ class ScanResponse(BaseModel):
     status: ScanStatus
     risk_level: RiskLevel
     risk_score: int = 0
-    started_at: Optional[datetime] = None
-    completed_at: Optional[datetime] = None
+    started_at: Optional[UtcDatetime] = None
+    completed_at: Optional[UtcDatetime] = None
     job_id: Optional[str] = None
     user_id: Optional[str] = None
+    current_phase: Optional[str] = None
+    progress_message: Optional[str] = None
+    error_message: Optional[str] = None
+    cancel_requested: bool = False
+    phase_history: list[dict] = []
 
 
 class ScanDetailResponse(BaseModel):
@@ -56,9 +62,14 @@ class ScanDetailResponse(BaseModel):
     status: ScanStatus
     risk_level: RiskLevel
     risk_score: int = 0
-    started_at: Optional[datetime] = None
-    completed_at: Optional[datetime] = None
+    started_at: Optional[UtcDatetime] = None
+    completed_at: Optional[UtcDatetime] = None
     user_id: Optional[str] = None
+    current_phase: Optional[str] = None
+    progress_message: Optional[str] = None
+    error_message: Optional[str] = None
+    cancel_requested: bool = False
+    phase_history: list[dict] = []
     findings: list[FindingResponse] = []
     job_id: Optional[str] = None
 

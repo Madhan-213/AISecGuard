@@ -9,22 +9,43 @@ const API_BASE = import.meta.env.VITE_API_BASE_URL || '';
 
 export const adminApiClient = axios.create({
   baseURL: API_BASE,
+  timeout: 25000,
   headers: { 'Content-Type': 'application/json' },
 });
 
 // Interceptor: attach admin token
 adminApiClient.interceptors.request.use((config) => {
-  const token = localStorage.getItem('admin_access_token') || localStorage.getItem('access_token');
+  const token =
+    localStorage.getItem('admin_access_token') ||
+    localStorage.getItem('access_token') ||
+    sessionStorage.getItem('access_token');
   if (token) {
     config.headers['Authorization'] = `Bearer ${token}`;
   }
   return config;
 });
 
-// Interceptor: handle 401/403
+// Interceptor: handle network outages and 401/403
 adminApiClient.interceptors.response.use(
-  (response) => response,
+  (response) => {
+    window.dispatchEvent(new CustomEvent('aisecguard:network-ok'));
+    return response;
+  },
   (error) => {
+    if (!error.response || [502, 503, 504].includes(error.response.status)) {
+      window.dispatchEvent(
+        new CustomEvent('aisecguard:network-error', {
+          detail: {
+            message:
+              error.code === 'ECONNABORTED'
+                ? 'Admin server request timed out.'
+                : 'Cannot reach AISecGuard backend service.',
+            status: error.response?.status || 0,
+          },
+        })
+      );
+      return Promise.reject(error);
+    }
     if (error.response?.status === 401) {
       localStorage.removeItem('admin_access_token');
       localStorage.removeItem('admin_user');

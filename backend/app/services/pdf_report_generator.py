@@ -21,6 +21,23 @@ import io
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from app.utils.datetime_utils import ensure_utc
+
+
+def _format_local_timestamp(iso_str: str | None) -> str:
+    """Format an ISO UTC timestamp string into the host's local date and time."""
+    if not iso_str:
+        return "N/A"
+    try:
+        raw = iso_str.strip()
+        if raw.endswith("Z"):
+            raw = f"{raw[:-1]}+00:00"
+        dt = ensure_utc(datetime.fromisoformat(raw))
+        local_dt = dt.astimezone()
+        tz_label = local_dt.tzname() or "Local"
+        return f"{local_dt.strftime('%Y-%m-%d %I:%M:%S %p')} {tz_label}"
+    except Exception:
+        return iso_str[:19].replace("T", " ") + " UTC"
 
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
@@ -686,7 +703,7 @@ def _build_page1_executive_summary_and_overview(report: dict, styles: dict[str, 
     right_header = Paragraph(
         '<font color="#0F172A" size="12"><b>Security Assessment Report</b></font><br/>'
         f'<font color="#64748B" size="8">Report ID: <b>ASG-RPT-{sc["id"][:8].upper()}</b> &nbsp;|&nbsp; '
-        f'{report["report_generated_at"][:19].replace("T", " ")} UTC</font><br/>'
+        f'{_format_local_timestamp(report.get("report_generated_at"))}</font><br/>'
         '<font color="#10B981" size="7.5">● Zero-Execution Static Bytecode & Supply Chain Inspection</font>',
         styles["DocTitle"],
     )
@@ -705,8 +722,8 @@ def _build_page1_executive_summary_and_overview(report: dict, styles: dict[str, 
     # 2. Target Artifact Information Table (Readable 9pt font, 5pt padding)
     sha_wrapped = _format_sha256_wrapped(art.get("sha256"))
     dur_str = f"{sc.get('duration_seconds', 0.0):.2f}s" if sc.get("duration_seconds") is not None else "N/A"
-    upload_str = art.get("uploaded_at") or report["report_generated_at"]
-    upload_display = upload_str[:19].replace("T", " ") + " UTC"
+    upload_str = art.get("uploaded_at") or report.get("report_generated_at")
+    upload_display = _format_local_timestamp(upload_str)
 
     meta_data = [
         [
@@ -1306,7 +1323,7 @@ def _build_page3_details_and_recommendations(report: dict, styles: dict[str, Par
     # 7. Assessment Metadata & Disclaimer
     disclaimer_text = (
         f"<b>Report ID:</b> ASG-RPT-{sc['id'][:8].upper()} &nbsp;|&nbsp; "
-        f"<b>Generated:</b> {report['report_generated_at'][:19].replace('T', ' ')} UTC &nbsp;|&nbsp; "
+        f"<b>Generated:</b> {_format_local_timestamp(report.get('report_generated_at'))} &nbsp;|&nbsp; "
         f"<b>Version:</b> AISecGuard Static Security Core v0.6.0<br/>"
         f"<i>Disclaimer: Static analysis does not guarantee complete detection of all threats. Always combine static AST "
         f"inspection with runtime sandboxing and access controls.</i>"

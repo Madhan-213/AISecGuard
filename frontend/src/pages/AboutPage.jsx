@@ -1,167 +1,218 @@
 /**
- * AISecGuard — Help & About Page
- * Architecture overview, AST scanning methodology, threat matrix mapping, and MCA Project details.
+ * AISecGuard — Help & About (Interactive 3D Working Flow & Methodology Explorer)
+ * Visualizes the full static inspection pipeline in interactive 3D and transparently documents
+ * the exact parsers, curated datasets, CVE feeds, thresholds, and risk formulas used to generate reports.
  */
 
+import { useEffect, useState } from 'react';
 import {
-  Shield,
-  Layers,
+  Activity,
+  Box,
   Cpu,
   Database,
-  GitBranch,
-  Lock,
+  FileText,
+  Info,
+  PackageCheck,
+  Shield,
   Terminal,
-  CheckCircle2,
-  ExternalLink,
-  BookOpen,
-  Award,
-  Sparkles,
 } from 'lucide-react';
+import { systemApi } from '../api/client';
+import { PageHeader, PageShell, SectionPanel, StaticAnalysisBanner } from '../components/ui/AnalystUI';
+import WorkflowExplorer3D from '../components/about/WorkflowExplorer3D';
 
 export default function AboutPage() {
+  const [systemInfo, setSystemInfo] = useState(null);
+
+  useEffect(() => {
+    let active = true;
+    systemApi
+      .info()
+      .then((res) => {
+        if (active) setSystemInfo(res.data);
+      })
+      .catch(() => {
+        // Fallback smoothly to static architecture descriptions if server telemetry is unavailable
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const osvEnabled = systemInfo?.integrations?.osv?.enabled;
+
   return (
-    <div className="page-container animate-fade-in" style={{ padding: '1.5rem', maxWidth: 1200, margin: '0 auto' }}>
-      {/* Hero Section */}
-      <div className="card" style={{ padding: '2rem', border: '1px solid var(--color-border)', borderRadius: 16, marginBottom: '1.5rem', background: 'linear-gradient(135deg, rgba(124, 58, 237, 0.08) 0%, rgba(37, 99, 235, 0.06) 100%)', position: 'relative', overflow: 'hidden' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.85rem', marginBottom: '0.75rem' }}>
-          <div style={{ width: 44, height: 44, borderRadius: 12, background: 'linear-gradient(135deg, #7c3aed, #2563eb)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#fff', boxShadow: '0 6px 18px rgba(124, 58, 237, 0.4)' }}>
-            <Shield size={24} />
+    <PageShell maxWidth={1220}>
+      <PageHeader
+        icon={Info}
+        title="Help, 3D Working Flow & Methodology"
+        subtitle="See step-by-step in 3D how AISecGuard inspects models, datasets, and dependencies, plus the exact reference data and scoring logic behind every report."
+        tone="#3b82f6"
+      />
+
+      <StaticAnalysisBanner />
+
+      {/* ── Live Server Telemetry Strip (when backend /system/info responds) ── */}
+      {systemInfo && (
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 200px), 1fr))',
+            gap: '0.85rem',
+            marginBottom: '1.25rem',
+          }}
+        >
+          <div className="card" style={{ padding: '0.85rem 1rem' }}>
+            <div style={{ fontSize: '0.68rem', fontWeight: 700, textTransform: 'uppercase', color: 'var(--color-text-muted)' }}>
+              Active Engines
+            </div>
+            <div style={{ fontSize: '0.96rem', fontWeight: 800, marginTop: 4 }}>
+              {systemInfo.scanners?.length || 3} Static Analyzers
+            </div>
+            <div style={{ fontSize: '0.73rem', color: 'var(--color-text-muted)', marginTop: 2 }}>
+              Zero external LLM keys required
+            </div>
           </div>
-          <div>
-            <h1 style={{ fontSize: '1.65rem', fontWeight: 800, color: 'var(--color-text)', letterSpacing: '-0.02em', margin: 0 }}>
-              AISecGuard
-            </h1>
-            <div style={{ fontSize: '0.82rem', color: 'var(--color-primary)', fontWeight: 600 }}>
-              Automated Framework for Detecting, Preventing, and Mitigating AI Supply Chain Attacks
+          <div className="card" style={{ padding: '0.85rem 1rem' }}>
+            <div style={{ fontSize: '0.68rem', fontWeight: 700, textTransform: 'uppercase', color: 'var(--color-text-muted)' }}>
+              Vulnerability Feed Mode
+            </div>
+            <div style={{ fontSize: '0.96rem', fontWeight: 800, marginTop: 4, color: osvEnabled ? '#10b981' : '#f59e0b' }}>
+              {osvEnabled ? 'Offline DB + Live OSV.dev' : 'Bundled Offline CVE DB'}
+            </div>
+            <div style={{ fontSize: '0.73rem', color: 'var(--color-text-muted)', marginTop: 2 }}>
+              Fallback-safe curated advisories
+            </div>
+          </div>
+          <div className="card" style={{ padding: '0.85rem 1rem' }}>
+            <div style={{ fontSize: '0.68rem', fontWeight: 700, textTransform: 'uppercase', color: 'var(--color-text-muted)' }}>
+              Signing Identity
+            </div>
+            <div className="font-mono" style={{ fontSize: '0.92rem', fontWeight: 800, marginTop: 4 }}>
+              {systemInfo.signing?.algorithm || 'Ed25519'} · {systemInfo.signing?.key_id?.slice(0, 12) || 'Active'}
+            </div>
+            <div style={{ fontSize: '0.73rem', color: 'var(--color-text-muted)', marginTop: 2 }}>
+              Cryptographic approval seal
+            </div>
+          </div>
+          <div className="card" style={{ padding: '0.85rem 1rem' }}>
+            <div style={{ fontSize: '0.68rem', fontWeight: 700, textTransform: 'uppercase', color: 'var(--color-text-muted)' }}>
+              Effective Upload Ceiling
+            </div>
+            <div style={{ fontSize: '0.96rem', fontWeight: 800, marginTop: 4 }}>
+              {systemInfo.max_upload_mb ?? 100} MB / Artifact
+            </div>
+            <div style={{ fontSize: '0.73rem', color: 'var(--color-text-muted)', marginTop: 2 }}>
+              Version {systemInfo.version || '0.1.0'}
             </div>
           </div>
         </div>
-        <p style={{ fontSize: '0.88rem', color: 'var(--color-text-muted)', lineHeight: 1.6, maxWidth: 850, margin: '0.5rem 0 1rem' }}>
-          AISecGuard is a production-grade AI supply chain security platform designed to protect machine learning pipelines from poisoned weights, serialized code execution payloads, dataset poisoning, model substitution attacks, and untrusted dependency vulnerabilities.
+      )}
+
+      {/* ── Interactive 3D Application Workflow Explorer ────────────────────── */}
+      <SectionPanel
+        icon={Box}
+        title="Interactive 3D Working Flow & Inspection Pipeline"
+        subtitle="Switch between Model, Dataset, and Dependency tracks or click any 3D layer to see how uploads become scored findings and reports"
+        style={{ marginBottom: '1.25rem' }}
+      >
+        <WorkflowExplorer3D systemInfo={systemInfo} />
+      </SectionPanel>
+
+      {/* ── Reference Data, Models/Engines & Formulas Used for Reports ────── */}
+      <SectionPanel
+        icon={Activity}
+        title="Engines, Curated Data & Scoring Rules Used to Build Your Report"
+        subtitle="Every answer shown in the Analyst Portal comes from these exact libraries, thresholds, and reference datasets"
+        style={{ marginBottom: '1.25rem' }}
+      >
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 260px), 1fr))', gap: '1rem' }}>
+          <div style={{ padding: '1rem', borderRadius: 12, border: '1px solid var(--color-border)', background: 'var(--color-card-subtle-bg)' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', color: '#3b82f6', fontWeight: 700, fontSize: '0.84rem' }}>
+              <Cpu size={16} /> Model Engine Data &amp; Lists
+            </div>
+            <ul style={{ margin: '0.65rem 0 0', paddingLeft: '1.1rem', fontSize: '0.77rem', color: 'var(--color-text-muted)', lineHeight: 1.55, display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
+              <li><strong style={{ color: 'var(--color-text)' }}>Engine:</strong> Python <code>pickletools.genops()</code>, <code>zipfile</code>, SafeTensors JSON header struct, ONNX raw protobuf parser, HDF5 magic signature check.</li>
+              <li><strong style={{ color: 'var(--color-text)' }}>Reference Data:</strong> Built-in <code>DANGEROUS_CALLABLES</code> denylist (20 <code>os.system</code>, <code>eval</code>, <code>exec</code>, <code>subprocess</code>, <code>socket</code> pairs) + 14 <code>_SUSPICIOUS_STRINGS</code> signatures.</li>
+              <li><strong style={{ color: 'var(--color-text)' }}>Formats:</strong> <code>.pkl</code>, <code>.pickle</code>, <code>.joblib</code>, <code>.pt</code>, <code>.pth</code>, <code>.h5</code>, <code>.onnx</code>, <code>.safetensors</code>, <code>.bin</code>.</li>
+            </ul>
+          </div>
+
+          <div style={{ padding: '1rem', borderRadius: 12, border: '1px solid var(--color-border)', background: 'var(--color-card-subtle-bg)' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', color: '#10b981', fontWeight: 700, fontSize: '0.84rem' }}>
+              <Database size={16} /> Dataset Engine Data &amp; Thresholds
+            </div>
+            <ul style={{ margin: '0.65rem 0 0', paddingLeft: '1.1rem', fontSize: '0.77rem', color: 'var(--color-text-muted)', lineHeight: 1.55, display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
+              <li><strong style={{ color: 'var(--color-text)' }}>Engine:</strong> Read-only <code>Pandas</code>, <code>NumPy</code>, and <code>PyArrow</code> schema/statistical profiling (no Python expression execution).</li>
+              <li><strong style={{ color: 'var(--color-text)' }}>Heuristics &amp; Cutoffs:</strong> Duplicate rate <code>&gt; 30%</code> (<code>DATA-007</code>), Z-score outliers <code>&gt; 5.0σ</code> (<code>DATA-008</code>), class skew <code>&gt; 90%</code> (<code>DATA-009</code>), missing values <code>&gt; 50%</code> (<code>DATA-010</code>), formula prefixes <code>= + - @ |</code> (<code>DATA-015</code>).</li>
+              <li><strong style={{ color: 'var(--color-text)' }}>Formats:</strong> <code>.csv</code>, <code>.json</code>, <code>.jsonl</code>, <code>.parquet</code>.</li>
+            </ul>
+          </div>
+
+          <div style={{ padding: '1rem', borderRadius: 12, border: '1px solid var(--color-border)', background: 'var(--color-card-subtle-bg)' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', color: '#8b5cf6', fontWeight: 700, fontSize: '0.84rem' }}>
+              <PackageCheck size={16} /> Dependency DB &amp; Advisory Feeds
+            </div>
+            <ul style={{ margin: '0.65rem 0 0', paddingLeft: '1.1rem', fontSize: '0.77rem', color: 'var(--color-text-muted)', lineHeight: 1.55, display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
+              <li><strong style={{ color: 'var(--color-text)' }}>Engine:</strong> Lexical <code>requirements.txt</code> / <code>pyproject.toml</code> parser using <code>packaging.Version</code> &amp; <code>SpecifierSet</code>.</li>
+              <li><strong style={{ color: 'var(--color-text)' }}>Vulnerability Datasets:</strong> Bundled offline <code>vulnerable_packages.json</code> (curated CVEs for TensorFlow, Torch, Pillow, scikit-learn, NumPy) + live PyPI <code>api.osv.dev/v1/querybatch</code> when enabled.</li>
+              <li><strong style={{ color: 'var(--color-text)' }}>Typosquatting Data:</strong> 21 curated <code>POPULAR_PACKAGES</code> misspelling baselines &amp; 11 malicious keyword patterns.</li>
+            </ul>
+          </div>
+
+          <div style={{ padding: '1rem', borderRadius: 12, border: '1px solid var(--color-border)', background: 'var(--color-card-subtle-bg)' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', color: '#f59e0b', fontWeight: 700, fontSize: '0.84rem' }}>
+              <FileText size={16} /> Risk Engine &amp; Report Generators
+            </div>
+            <ul style={{ margin: '0.65rem 0 0', paddingLeft: '1.1rem', fontSize: '0.77rem', color: 'var(--color-text-muted)', lineHeight: 1.55, display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
+              <li><strong style={{ color: 'var(--color-text)' }}>Point Formula:</strong> Sums every finding weight (<code>CRITICAL=10</code>, <code>HIGH=6</code>, <code>MEDIUM=3</code>, <code>LOW=1</code>, <code>INFO=0</code>) into an integer threat score.</li>
+              <li><strong style={{ color: 'var(--color-text)' }}>Risk Bands:</strong> <code>LOW (0–4)</code>, <code>MEDIUM (5–14)</code>, <code>HIGH (15–29)</code>, <code>CRITICAL (≥30)</code> + policy-driven auto-quarantine.</li>
+              <li><strong style={{ color: 'var(--color-text)' }}>Outputs Generated:</strong> <code>ReportLab</code> PDF report, JSON findings bundle, CycloneDX <code>1.6 / 1.5</code> ML-BOM, EU AI Act Articles 10–15 scorecard, and Ed25519 signature seal.</li>
+            </ul>
+          </div>
+        </div>
+      </SectionPanel>
+
+      <SectionPanel icon={Terminal} title="Scanner Rule Families & Capabilities" noPadding style={{ marginBottom: '1.25rem' }}>
+        <div style={{ overflowX: 'auto' }}>
+          <table className="table">
+            <thead>
+              <tr><th>Rule Family</th><th>Artifact Scope</th><th>What Is Checked</th><th>Security Guarantee</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td className="font-mono" style={{ fontWeight: 700 }}>MODEL-001..012</td>
+                <td>Models (<code>.pkl</code>, <code>.pt</code>, <code>.pth</code>, <code>.onnx</code>, <code>.safetensors</code>, <code>.h5</code>, <code>.bin</code>)</td>
+                <td>Pickle opcodes (<code>GLOBAL</code> / <code>REDUCE</code>), <code>auto_map</code> HF hooks, SafeTensors JSON header, ONNX protobuf complexity</td>
+                <td>Never calls <code>pickle.load()</code> or <code>torch.load()</code></td>
+              </tr>
+              <tr>
+                <td className="font-mono" style={{ fontWeight: 700 }}>DATA-001..015</td>
+                <td>Datasets (<code>.csv</code>, <code>.json</code>, <code>.jsonl</code>, <code>.parquet</code>)</td>
+                <td>CSV formula injection (<code>=</code>, <code>+</code>, <code>-</code>, <code>@</code>, <code>|</code>), duplicate rates, missing values, Z-score <code>&gt; 5σ</code> outliers, class imbalance</td>
+                <td>Statistical indicators requiring analyst verification</td>
+              </tr>
+              <tr>
+                <td className="font-mono" style={{ fontWeight: 700 }}>DEP-001..007</td>
+                <td>Manifests (<code>requirements.txt</code>, <code>pyproject.toml</code>)</td>
+                <td>Unpinned / broad constraints, typosquatting heuristics against 21 popular libraries, known CVEs via bundled JSON &amp; OSV.dev</td>
+                <td>Never executes <code>pip install</code> or package imports</td>
+              </tr>
+              <tr>
+                <td className="font-mono" style={{ fontWeight: 700 }}>PROV / LIN</td>
+                <td>All Artifacts</td>
+                <td>SHA-256 baseline match, Ed25519 approval signatures, EU AI Act scorecard, CycloneDX 1.6 ML-BOM, upstream lineage</td>
+                <td>Immutable quarantine isolation &amp; hash-chained audit trail</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </SectionPanel>
+
+      <SectionPanel icon={Shield} title="Platform Stack & Academic Scope">
+        <p style={{ fontSize: '0.82rem', color: 'var(--color-text-muted)', lineHeight: 1.55, margin: 0 }}>
+          Built with React 19, Vite, Tailwind CSS, Recharts, Motion, FastAPI, SQLAlchemy 2.0, ReportLab, Pandas/NumPy, and Ed25519 cryptography. Static analysis cannot guarantee detection of all zero-day payloads; findings are heuristic and advisory-backed indicators designed to support security analysts and ML engineers.
         </p>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap', fontSize: '0.75rem' }}>
-          <span className="badge badge-low">MCA Final Year Project</span>
-          <span className="badge badge-info">FastAPI & Python 3.12</span>
-          <span className="badge badge-medium">React + Tailwind CSS</span>
-          <span className="badge" style={{ background: 'rgba(124, 58, 237, 0.15)', color: '#a855f7' }}>Ed25519 Signing</span>
-        </div>
-      </div>
-
-      {/* Multi-Stage Pipeline Architecture */}
-      <h2 style={{ fontSize: '1.15rem', fontWeight: 800, color: 'var(--color-text)', marginBottom: '1rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-        <Layers size={18} className="text-purple-400" />
-        <span>Four-Stage Inspection Architecture</span>
-      </h2>
-
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(250px, 1fr))', gap: '1rem', marginBottom: '1.75rem' }}>
-        <div className="card" style={{ padding: '1.25rem', border: '1px solid var(--color-border)', borderRadius: 12 }}>
-          <div style={{ fontSize: '0.72rem', fontWeight: 700, color: '#38bdf8', textTransform: 'uppercase', marginBottom: '0.35rem' }}>
-            Phase 1
-          </div>
-          <div style={{ fontWeight: 700, fontSize: '0.95rem', color: 'var(--color-text)', marginBottom: '0.45rem' }}>
-            Ingestion & Provenance Baseline
-          </div>
-          <p style={{ fontSize: '0.78rem', color: 'var(--color-text-muted)', margin: 0, lineHeight: 1.5 }}>
-            Computes streaming cryptographic SHA-256 hashes immediately upon upload, checks expected publishers, and flags substitution anomalies.
-          </p>
-        </div>
-
-        <div className="card" style={{ padding: '1.25rem', border: '1px solid var(--color-border)', borderRadius: 12 }}>
-          <div style={{ fontSize: '0.72rem', fontWeight: 700, color: '#a855f7', textTransform: 'uppercase', marginBottom: '0.35rem' }}>
-            Phase 2
-          </div>
-          <div style={{ fontWeight: 700, fontSize: '0.95rem', color: 'var(--color-text)', marginBottom: '0.45rem' }}>
-            Zero-Execution AST Scanners
-          </div>
-          <p style={{ fontSize: '0.78rem', color: 'var(--color-text-muted)', margin: 0, lineHeight: 1.5 }}>
-            Model, Dataset, and Dependency scanners parse raw opcode streams and syntactic trees without ever deserializing or executing untrusted code.
-          </p>
-        </div>
-
-        <div className="card" style={{ padding: '1.25rem', border: '1px solid var(--color-border)', borderRadius: 12 }}>
-          <div style={{ fontSize: '0.72rem', fontWeight: 700, color: '#ec4899', textTransform: 'uppercase', marginBottom: '0.35rem' }}>
-            Phase 3
-          </div>
-          <div style={{ fontWeight: 700, fontSize: '0.95rem', color: 'var(--color-text)', marginBottom: '0.45rem' }}>
-            Lineage & Upstream Propagation
-          </div>
-          <p style={{ fontSize: '0.78rem', color: 'var(--color-text-muted)', margin: 0, lineHeight: 1.5 }}>
-            Traces parent-child relationships across base models, fine-tuned checkpoints, and datasets to prevent silent risk inheritance.
-          </p>
-        </div>
-
-        <div className="card" style={{ padding: '1.25rem', border: '1px solid var(--color-border)', borderRadius: 12 }}>
-          <div style={{ fontSize: '0.72rem', fontWeight: 700, color: '#10b981', textTransform: 'uppercase', marginBottom: '0.35rem' }}>
-            Phase 4
-          </div>
-          <div style={{ fontWeight: 700, fontSize: '0.95rem', color: 'var(--color-text)', marginBottom: '0.45rem' }}>
-            Risk Engine & Mitigation Actions
-          </div>
-          <p style={{ fontSize: '0.78rem', color: 'var(--color-text-muted)', margin: 0, lineHeight: 1.5 }}>
-            Synthesizes numeric threat score (0-100), executes auto-quarantine rules, produces exportable PDF audit reports, and signs approved artifacts.
-          </p>
-        </div>
-      </div>
-
-      {/* Threat Matrix Coverage */}
-      <h2 style={{ fontSize: '1.15rem', fontWeight: 800, color: 'var(--color-text)', marginBottom: '1rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-        <Terminal size={18} className="text-pink-400" />
-        <span>MITRE ATLAS & OWASP AI Top 10 Threat Coverage</span>
-      </h2>
-
-      <div className="card" style={{ border: '1px solid var(--color-border)', borderRadius: 12, overflow: 'hidden', marginBottom: '1.75rem' }}>
-        <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.8rem' }}>
-          <thead>
-            <tr style={{ borderBottom: '1px solid var(--color-border)', background: 'var(--color-table-header-bg)', color: 'var(--color-text-muted)', fontSize: '0.72rem', textTransform: 'uppercase' }}>
-              <th style={{ padding: '0.75rem 1rem' }}>Threat Category</th>
-              <th style={{ padding: '0.75rem 1rem' }}>Framework Mapping</th>
-              <th style={{ padding: '0.75rem 1rem' }}>Attack Vector Description</th>
-              <th style={{ padding: '0.75rem 1rem' }}>AISecGuard Mitigation Heuristic</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr style={{ borderBottom: '1px solid var(--color-border)' }}>
-              <td style={{ padding: '0.75rem 1rem', fontWeight: 700, color: '#ef4444' }}>Pickle AST Code Execution</td>
-              <td style={{ padding: '0.75rem 1rem' }}><code>AML.T0010 / ML01:2025</code></td>
-              <td style={{ padding: '0.75rem 1rem', color: 'var(--color-text-muted)' }}>Arbitrary shell commands embedded via <code style={{ color: '#ef4444' }}>__reduce__</code> in PyTorch .pt/.pkl files.</td>
-              <td style={{ padding: '0.75rem 1rem', color: '#10b981' }}>Static opcode parsing disallows dangerous GLOBAL calls without loading bytecode.</td>
-            </tr>
-            <tr style={{ borderBottom: '1px solid var(--color-border)' }}>
-              <td style={{ padding: '0.75rem 1rem', fontWeight: 700, color: '#f97316' }}>Training Data Poisoning</td>
-              <td style={{ padding: '0.75rem 1rem' }}><code>AML.T0018 / ML03:2025</code></td>
-              <td style={{ padding: '0.75rem 1rem', color: 'var(--color-text-muted)' }}>Injected corrupt labels or duplicate rows to reduce classifier precision or backdoor models.</td>
-              <td style={{ padding: '0.75rem 1rem', color: '#10b981' }}>Label skew detection, row duplication heuristics, and statistical divergence tracking.</td>
-            </tr>
-            <tr style={{ borderBottom: '1px solid var(--color-border)' }}>
-              <td style={{ padding: '0.75rem 1rem', fontWeight: 700, color: '#eab308' }}>Supply Chain Substitution</td>
-              <td style={{ padding: '0.75rem 1rem' }}><code>AML.T0012 / ML06:2025</code></td>
-              <td style={{ padding: '0.75rem 1rem', color: 'var(--color-text-muted)' }}>Silently replacing a vetted model artifact with a trojaned duplicate of the same filename.</td>
-              <td style={{ padding: '0.75rem 1rem', color: '#10b981' }}>Cryptographic SHA-256 baseline comparison and Ed25519 digital signature verification.</td>
-            </tr>
-            <tr>
-              <td style={{ padding: '0.75rem 1rem', fontWeight: 700, color: '#3b82f6' }}>Vulnerable Dependencies</td>
-              <td style={{ padding: '0.75rem 1rem' }}><code>CWE-1395 / ML08:2025</code></td>
-              <td style={{ padding: '0.75rem 1rem', color: 'var(--color-text-muted)' }}>Outdated machine learning frameworks (e.g. vulnerable transformers, torch, numpy).</td>
-              <td style={{ padding: '0.75rem 1rem', color: '#10b981' }}>Automated packaging SBOM parsing and CVE vulnerability database correlation.</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-
-      {/* Project & Authorship Footer */}
-      <div className="card" style={{ padding: '1.25rem 1.5rem', border: '1px solid var(--color-border)', borderRadius: 12, background: 'var(--color-table-header-bg)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '1rem' }}>
-        <div>
-          <div style={{ fontWeight: 700, fontSize: '0.9rem', color: 'var(--color-text)' }}>
-            AISecGuard Platform v0.6.0
-          </div>
-          <div style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', marginTop: '0.15rem' }}>
-            Department of Computer Applications • MCA Final Year Project
-          </div>
-        </div>
-        <div style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)' }}>
-          Developed with <span style={{ color: '#ec4899' }}>♥</span> for Secure AI Engineering
-        </div>
-      </div>
-    </div>
+      </SectionPanel>
+    </PageShell>
   );
 }

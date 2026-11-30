@@ -1,7 +1,7 @@
 /**
- * AISecGuard — Reusable Top/Header Pagination Control
- * Displays "Showing X to Y of Z items" on the left, and Prev / Numbered / Next buttons on the right.
- * Positioned cleanly at the top of data tables and cards.
+ * AISecGuard — Reusable Top/Bottom Table Pagination Control
+ * Displays "Showing X to Y of Z items" + optional rows-per-page selector on the left,
+ * and Prev / Numbered Page Buttons / Next on the right.
  */
 
 import { ChevronLeft, ChevronRight } from 'lucide-react';
@@ -12,7 +12,10 @@ export default function PaginationControl({
   totalItems,
   pageSize = 10,
   onPageChange,
+  onPageSizeChange = null,
+  pageSizeOptions = [10, 25, 50],
   itemLabel = 'items',
+  position = 'top',
   style = {},
 }) {
   const { theme } = useTheme();
@@ -37,31 +40,67 @@ export default function PaginationControl({
       return acc;
     }, []);
 
+  const borderStyle =
+    position === 'bottom'
+      ? { borderTop: '1px solid var(--color-border)' }
+      : { borderBottom: '1px solid var(--color-border)' };
+
   return (
     <div
       style={{
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'space-between',
-        padding: '0.75rem 1.25rem',
-        borderBottom: '1px solid var(--color-border)',
+        padding: '0.7rem 1.15rem',
+        ...borderStyle,
         background: isDark ? 'rgba(255, 255, 255, 0.02)' : 'rgba(0, 0, 0, 0.015)',
         flexWrap: 'wrap',
         gap: '0.75rem',
         ...style,
       }}
     >
-      {/* Left: Entries Counter */}
-      <div style={{ fontSize: '0.8rem', color: 'var(--color-text-muted)', fontWeight: 500 }}>
-        Showing{' '}
-        <span style={{ fontWeight: 700, color: 'var(--color-text)' }}>{startItem}</span> to{' '}
-        <span style={{ fontWeight: 700, color: 'var(--color-text)' }}>{endItem}</span> of{' '}
-        <span style={{ fontWeight: 700, color: 'var(--color-text)' }}>{totalItems}</span> {itemLabel}
+      {/* Left: Entries Counter + Optional Page Size Selector */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
+        <div style={{ fontSize: '0.8rem', color: 'var(--color-text-muted)', fontWeight: 500 }}>
+          Showing{' '}
+          <span style={{ fontWeight: 700, color: 'var(--color-text)' }}>{startItem}</span> to{' '}
+          <span style={{ fontWeight: 700, color: 'var(--color-text)' }}>{endItem}</span> of{' '}
+          <span style={{ fontWeight: 700, color: 'var(--color-text)' }}>{totalItems}</span> {itemLabel}
+          {totalPages > 1 && (
+            <span style={{ marginLeft: '0.5rem', fontSize: '0.74rem' }}>
+              (Page <strong style={{ color: 'var(--color-text)' }}>{safePage}</strong> of {totalPages})
+            </span>
+          )}
+        </div>
+
+        {onPageSizeChange && (
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.75rem', color: 'var(--color-text-muted)' }}>
+            <span>Rows:</span>
+            <select
+              value={pageSize}
+              onChange={(e) => onPageSizeChange(Number(e.target.value))}
+              aria-label={`Rows per page for ${itemLabel}`}
+              style={{
+                padding: '0.2rem 0.4rem',
+                borderRadius: 6,
+                border: '1px solid var(--color-border)',
+                background: 'var(--color-surface)',
+                color: 'var(--color-text)',
+                fontSize: '0.75rem',
+                fontWeight: 600,
+                cursor: 'pointer',
+              }}
+            >
+              {pageSizeOptions.map((opt) => (
+                <option key={opt} value={opt}>{opt}</option>
+              ))}
+            </select>
+          </label>
+        )}
       </div>
 
       {/* Right: Page Navigation Controls */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
-        {/* Previous Button */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap' }}>
         <button
           type="button"
           disabled={safePage <= 1}
@@ -87,7 +126,6 @@ export default function PaginationControl({
           <span>Previous</span>
         </button>
 
-        {/* Page Number Buttons */}
         {pageNumbers.map((item) => {
           if (typeof item === 'string' && item.startsWith('ellipsis')) {
             return (
@@ -140,7 +178,6 @@ export default function PaginationControl({
           );
         })}
 
-        {/* Next Button */}
         <button
           type="button"
           disabled={safePage >= totalPages}

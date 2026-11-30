@@ -23,9 +23,17 @@ from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.core.dependencies import get_current_user, get_analyst_or_admin, get_admin_only
+from app.core.dependencies import (
+    LOCAL_ANALYST_ID,
+    assert_resource_access,
+    get_admin_only,
+    get_analyst_or_admin,
+    get_current_user,
+)
 from app.db.session import get_db
+from app.utils.datetime_utils import utc_isoformat
 from app.models.artifact import Artifact
+from app.models.enums import UserRole
 from app.models.lineage import LineageEdge, LineageRelation
 from app.models.user import User
 from app.services import audit_service, compliance_service, lineage_service, mlbom_service, signing_service
@@ -58,6 +66,7 @@ def _artifact(db: Session, artifact_id: str) -> Artifact:
 @artifact_router.post("/{artifact_id}/sign", status_code=status.HTTP_201_CREATED, summary="Approve and sign an artifact")
 def sign_artifact(artifact_id: str, db: Session = Depends(get_db), user: User = Depends(get_analyst_or_admin)):
     artifact = _artifact(db, artifact_id)
+    assert_resource_access(user, artifact.user_id, allow_auditor=False, action="sign")
     try:
         record = signing_service.sign_artifact(db, artifact, user)
     except signing_service.SigningRefused as exc:
@@ -66,8 +75,10 @@ def sign_artifact(artifact_id: str, db: Session = Depends(get_db), user: User = 
 
 
 @artifact_router.get("/{artifact_id}/signature", summary="Verify an artifact's signature")
-def get_signature(artifact_id: str, db: Session = Depends(get_db)):
-    return signing_service.verify_artifact(db, _artifact(db, artifact_id))
+def get_signature(artifact_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    artifact = _artifact(db, artifact_id)
+    assert_resource_access(user, artifact.user_id, action="view signature for")
+    return signing_service.verify_artifact(db, artifact)
 
 
 @signing_router.get("/public-key", summary="Public key that verifies AISecGuard signatures")
@@ -93,23 +104,29 @@ def rotate_signing_key(user: User = Depends(get_admin_only)):
 # ML-BOM, compliance, model card
 # ---------------------------------------------------------------------------
 
-@artifact_router.get("/{artifact_id}/mlbom", summary="CycloneDX 1.5 / 1.6 ML-BOM for an artifact")
+@artifact_router.get("/{artifact_id}/mlbom", summary="CycloneDX 1.6 / 1.5 ML-BOM for an artifact")
 def get_mlbom(
     artifact_id: str,
-    spec_version: str = "1.5",
+    spec_version: str = "1.6",
     db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
 ):
-    return mlbom_service.build_mlbom(db, _artifact(db, artifact_id), spec_version=spec_version)
+    artifact = _artifact(db, artifact_id)
+    assert_resource_access(user, artifact.user_id, action="view ML-BOM for")
+    return mlbom_service.build_mlbom(db, artifact, spec_version=spec_version)
 
 
 @artifact_router.get("/{artifact_id}/compliance", summary="EU AI Act evidence mapping")
-def get_compliance(artifact_id: str, db: Session = Depends(get_db)):
-    return compliance_service.compliance_report(db, _artifact(db, artifact_id))
+def get_compliance(artifact_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    artifact = _artifact(db, artifact_id)
+    assert_resource_access(user, artifact.user_id, action="view compliance report for")
+    return compliance_service.compliance_report(db, artifact)
 
 
 @artifact_router.get("/{artifact_id}/model-card", summary="Generated model card (Markdown)")
-def get_model_card(artifact_id: str, db: Session = Depends(get_db)):
+def get_model_card(artifact_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     artifact = _artifact(db, artifact_id)
+    assert_resource_access(user, artifact.user_id, action="view model card for")
     return Response(
         content=compliance_service.model_card_markdown(db, artifact),
         media_type="text/markdown; charset=utf-8",
@@ -122,13 +139,26 @@ def get_model_card(artifact_id: str, db: Session = Depends(get_db)):
 # ---------------------------------------------------------------------------
 
 @artifact_router.get("/{artifact_id}/lineage", summary="Lineage graph around an artifact")
-def get_lineage(artifact_id: str, db: Session = Depends(get_db)):
-    return lineage_service.lineage_graph(db, _artifact(db, artifact_id))
+def get_lineage(artifact_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    artifact = _artifact(db, artifact_id)
+    assert_resource_access(user, artifact.user_id, action="view lineage for")
+    return lineage_service.lineage_graph(db, artifact)
+
+
+@lineage_router.get("/graph", summary="Global supply-chain lineage graph across workspace artifacts")
+def get_global_lineage_graph(
+    include_isolated: bool = False,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    return lineage_service.global_lineage_graph(db, user, include_isolated=include_isolated)
 
 
 @lineage_router.post("", status_code=status.HTTP_201_CREATED, summary="Link a parent artifact to a child")
 def create_link(body: LinkRequest, db: Session = Depends(get_db), user: User = Depends(get_analyst_or_admin)):
     parent, child = _artifact(db, body.parent_id), _artifact(db, body.child_id)
+    assert_resource_access(user, parent.user_id, allow_auditor=False, action="link")
+    assert_resource_access(user, child.user_id, allow_auditor=False, action="link")
     try:
         lineage_service.validate_link(db, parent, child, body.relation)
     except lineage_service.LineageError as exc:
@@ -161,7 +191,7 @@ def delete_link(edge_id: str, db: Session = Depends(get_db), user: User = Depend
 # ---------------------------------------------------------------------------
 
 @audit_router.get("/verify", summary="Verify the tamper-evident audit log")
-def verify_audit(db: Session = Depends(get_db)):
+def verify_audit(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     return audit_service.verify_chain(db)
 
 
@@ -170,12 +200,16 @@ def verify_audit(db: Session = Depends(get_db)):
 # ---------------------------------------------------------------------------
 
 @integrity_router.get("/overview", summary="Cryptographic integrity & provenance overview across artifacts")
-def integrity_overview(db: Session = Depends(get_db)):
+def integrity_overview(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     from pathlib import Path
     from app.services.queries import baseline_provenance
     from app.utils.hashing import compute_sha256_file
 
-    artifacts = db.query(Artifact).order_by(Artifact.uploaded_at.desc()).all()
+    privileged_roles = {UserRole.ADMIN.value, UserRole.SUPER_ADMIN.value, UserRole.AUDITOR.value}
+    query = db.query(Artifact)
+    if user and user.id != LOCAL_ANALYST_ID and user.role not in privileged_roles:
+        query = query.filter(Artifact.user_id == user.id)
+    artifacts = query.order_by(Artifact.uploaded_at.desc()).all()
     results = []
     for art in artifacts:
         prov = baseline_provenance(db, art.id)
@@ -211,6 +245,6 @@ def integrity_overview(db: Session = Depends(get_db)):
             "signer_email": sig_info.get("signer_email"),
             "key_id": sig_info.get("key_id"),
             "status": status_str,
-            "uploaded_at": art.uploaded_at.isoformat() if art.uploaded_at else None,
+            "uploaded_at": utc_isoformat(art.uploaded_at),
         })
     return {"total": len(results), "items": results}

@@ -17,6 +17,8 @@ import {
 } from 'lucide-react';
 import { adminSecurityApi, adminErrorMessage } from '../api/adminClient';
 import { useToast } from '../../context/ToastContext';
+import PaginationControl from '../../components/PaginationControl';
+import { formatDateTime } from '../../utils/dateTime';
 
 export default function AdminSecurityEventsPage() {
   const toast = useToast();
@@ -27,6 +29,8 @@ export default function AdminSecurityEventsPage() {
 
   const [severityFilter, setSeverityFilter] = useState('ALL');
   const [searchQuery, setSearchQuery] = useState('');
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
 
   // Report event modal
   const [reportModal, setReportModal] = useState(false);
@@ -85,6 +89,15 @@ export default function AdminSecurityEventsPage() {
       return sevMatch && searchMatch;
     });
   }, [events, severityFilter, searchQuery]);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [severityFilter, searchQuery, pageSize]);
+
+  const paginatedEvents = useMemo(() => {
+    const start = (currentPage - 1) * pageSize;
+    return filteredEvents.slice(start, start + pageSize);
+  }, [filteredEvents, currentPage, pageSize]);
 
   return (
     <div className="page-container animate-fade-in" style={{ padding: '1.5rem', maxWidth: 1400, margin: '0 auto' }}>
@@ -190,46 +203,70 @@ export default function AdminSecurityEventsPage() {
             <div style={{ fontWeight: 600 }}>No security events matching filter.</div>
           </div>
         ) : (
-          <div style={{ display: 'flex', flexDirection: 'column' }}>
-            {filteredEvents.map((ev) => (
-              <div
-                key={ev.id}
-                style={{
-                  padding: '1rem 1.25rem',
-                  borderBottom: '1px solid var(--color-border)',
-                  display: 'flex',
-                  alignItems: 'flex-start',
-                  justifyContent: 'space-between',
-                  gap: '1rem',
-                  transition: 'background-color 0.15s ease',
-                }}
-                className="table-row-hover"
-              >
-                <div style={{ display: 'flex', alignItems: 'flex-start', gap: '0.85rem' }}>
-                  <div style={{ marginTop: '0.15rem' }}>
-                    <ShieldAlert size={18} style={{ color: ev.severity === 'CRITICAL' ? '#ef4444' : ev.severity === 'HIGH' ? '#f97316' : '#eab308' }} />
-                  </div>
-                  <div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.2rem' }}>
-                      <span style={{ fontWeight: 700, fontSize: '0.88rem', color: 'var(--color-text)' }}>
+          <>
+            <PaginationControl
+              currentPage={currentPage}
+              totalItems={filteredEvents.length}
+              pageSize={pageSize}
+              onPageChange={setCurrentPage}
+              onPageSizeChange={setPageSize}
+              itemLabel="security events"
+              position="top"
+            />
+            <div style={{ overflowX: 'auto' }}>
+              <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.82rem' }}>
+                <thead>
+                  <tr style={{ borderBottom: '1px solid var(--color-border)', background: 'var(--color-table-header-bg)', color: 'var(--color-text-muted)', fontSize: '0.72rem', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                    <th style={{ padding: '0.85rem 1rem', width: 46 }}>#</th>
+                    <th style={{ padding: '0.85rem 1rem' }}>Severity</th>
+                    <th style={{ padding: '0.85rem 1rem' }}>Event Type</th>
+                    <th style={{ padding: '0.85rem 1rem' }}>Description</th>
+                    <th style={{ padding: '0.85rem 1rem' }}>Actor / Source IP</th>
+                    <th style={{ padding: '0.85rem 1rem', textAlign: 'right' }}>Timestamp</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {paginatedEvents.map((ev, idx) => (
+                    <tr
+                      key={ev.id}
+                      style={{ borderBottom: '1px solid var(--color-border)', transition: 'background-color 0.15s ease' }}
+                      className="table-row-hover"
+                    >
+                      <td style={{ padding: '0.85rem 1rem', fontFamily: 'monospace', fontSize: '0.75rem', fontWeight: 700, color: 'var(--color-text-muted)' }}>
+                        {(currentPage - 1) * pageSize + idx + 1}
+                      </td>
+                      <td style={{ padding: '0.85rem 1rem' }}>
+                        <span className={`badge badge-${(ev.severity || 'info').toLowerCase()}`} style={{ fontSize: '0.7rem' }}>
+                          {ev.severity}
+                        </span>
+                      </td>
+                      <td style={{ padding: '0.85rem 1rem' }}>
+                        <code style={{ color: 'var(--color-primary)', fontSize: '0.75rem' }}>{ev.event_type}</code>
+                      </td>
+                      <td style={{ padding: '0.85rem 1rem', fontWeight: 600, color: 'var(--color-text)', maxWidth: 420 }}>
                         {ev.description}
-                      </span>
-                    </div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.85rem', fontSize: '0.72rem', color: 'var(--color-text-muted)' }}>
-                      <code style={{ color: 'var(--color-primary)' }}>{ev.event_type}</code>
-                      <span>Actor: {ev.actor_email || 'External / System'}</span>
-                      {ev.source_ip && <span>IP: {ev.source_ip}</span>}
-                      <span>{new Date(ev.created_at).toLocaleString()}</span>
-                    </div>
-                  </div>
-                </div>
-
-                <span className={`badge badge-${(ev.severity || 'info').toLowerCase()}`} style={{ fontSize: '0.7rem', flexShrink: 0 }}>
-                  {ev.severity}
-                </span>
-              </div>
-            ))}
-          </div>
+                      </td>
+                      <td style={{ padding: '0.85rem 1rem', fontSize: '0.76rem', color: 'var(--color-text-muted)' }}>
+                        <div>{ev.actor_email || 'External / System'}</div>
+                        {ev.source_ip && <div style={{ fontFamily: 'monospace', fontSize: '0.72rem' }}>{ev.source_ip}</div>}
+                      </td>
+                      <td style={{ padding: '0.85rem 1rem', textAlign: 'right', color: 'var(--color-text-muted)', whiteSpace: 'nowrap', fontSize: '0.76rem' }}>
+                        {formatDateTime(ev.created_at, { includeSeconds: true })}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <PaginationControl
+              currentPage={currentPage}
+              totalItems={filteredEvents.length}
+              pageSize={pageSize}
+              onPageChange={setCurrentPage}
+              itemLabel="security events"
+              position="bottom"
+            />
+          </>
         )}
       </div>
 

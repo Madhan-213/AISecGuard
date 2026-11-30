@@ -2,8 +2,8 @@
 AISecGuard — SecurityPolicy Pydantic Schemas
 """
 
-from datetime import datetime
 from pydantic import BaseModel, ConfigDict
+from app.utils.datetime_utils import UtcDatetime
 
 
 class SecurityPolicyResponse(BaseModel):
@@ -17,7 +17,7 @@ class SecurityPolicyResponse(BaseModel):
     value_type: str
     value: str
     is_enabled: bool
-    updated_at: datetime
+    updated_at: UtcDatetime
     updated_by: str | None = None
 
 

@@ -17,29 +17,66 @@ export default class ErrorBoundary extends React.Component {
   render() {
     if (this.state.hasError) {
       return (
-        <div className="min-h-screen bg-[#02040A] text-slate-100 flex items-center justify-center p-6">
-          <div className="max-w-md w-full bg-slate-900/80 border border-red-500/30 rounded-2xl p-6 text-center shadow-2xl backdrop-blur-xl">
-            <div className="w-14 h-14 mx-auto mb-4 rounded-xl bg-red-500/10 border border-red-500/30 flex items-center justify-center text-red-400">
-              <svg className="w-8 h-8" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <div
+          style={{
+            minHeight: '100vh',
+            background: 'var(--color-bg)',
+            color: 'var(--color-text)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '1.5rem',
+          }}
+        >
+          <div
+            className="card"
+            style={{
+              maxWidth: 460,
+              width: '100%',
+              background: 'var(--color-surface-card)',
+              border: '1px solid var(--color-border)',
+              borderRadius: 18,
+              padding: '2rem',
+              textAlign: 'center',
+              boxShadow: 'var(--card-shadow)',
+            }}
+          >
+            <div
+              style={{
+                width: 56,
+                height: 56,
+                margin: '0 auto 1rem',
+                borderRadius: 14,
+                background: 'rgba(239, 68, 68, 0.12)',
+                border: '1px solid rgba(239, 68, 68, 0.3)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                color: '#ef4444',
+              }}
+            >
+              <svg style={{ width: 28, height: 28 }} fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
               </svg>
             </div>
-            <h2 className="text-xl font-bold text-white mb-2">Interface Render Notice</h2>
-            <p className="text-sm text-slate-400 mb-6">
-              An unexpected render anomaly occurred. You can reload to restore the interface.
+            <h2 style={{ fontSize: '1.25rem', fontWeight: 800, color: 'var(--color-text)', marginBottom: '0.5rem' }}>
+              Interface Render Error
+            </h2>
+            <p style={{ fontSize: '0.86rem', color: 'var(--color-text-muted)', marginBottom: '1.5rem', lineHeight: 1.55 }}>
+              {this.state.error?.message || 'An unexpected UI render error occurred. Reload to restore your workspace.'}
             </p>
-            <div className="flex gap-3 justify-center">
+            <div style={{ display: 'flex', gap: '0.75rem', justifyContent: 'center' }}>
               <button
                 type="button"
                 onClick={() => window.location.reload()}
-                className="px-4 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-[#02040A] font-semibold text-sm transition-all"
+                className="btn btn-primary"
               >
                 Reload Page
               </button>
               <button
                 type="button"
                 onClick={() => { this.setState({ hasError: false, error: null }); window.location.href = '/'; }}
-                className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-sm font-semibold transition-all"
+                className="btn btn-ghost"
               >
                 Return to Home
               </button>

@@ -204,7 +204,7 @@ export default function ForgotPasswordModal({ isOpen, onClose, theme = 'dark' })
                   lineHeight: 1.4,
                 }}
               >
-                💡 <b>Self-Hosted Recovery:</b> You can also reset credentials directly via the backend database admin at <span className="font-mono">/admin</span> or use default accounts (<span className="font-mono">admin@aisecguard.local</span>).
+                💡 <b>Self-Hosted Recovery:</b> You can also reset credentials directly via the backend database admin at <span className="font-mono">/db-admin</span> or use default accounts (<span className="font-mono">admin@aisecguard.local</span>).
               </div>
 
               <div style={{ display: 'flex', gap: '0.75rem' }}>

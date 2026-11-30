@@ -13,6 +13,8 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 import { adminAuditApi, adminErrorMessage } from '../api/adminClient';
+import PaginationControl from '../../components/PaginationControl';
+import { formatDateTime } from '../../utils/dateTime';
 
 export default function AdminActivityLogsPage() {
   const [logs, setLogs] = useState([]);
@@ -21,6 +23,8 @@ export default function AdminActivityLogsPage() {
 
   const [actionFilter, setActionFilter] = useState('ALL');
   const [searchQuery, setSearchQuery] = useState('');
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
 
   const fetchLogs = async () => {
     try {
@@ -51,6 +55,15 @@ export default function AdminActivityLogsPage() {
       return actMatch && searchMatch;
     });
   }, [logs, actionFilter, searchQuery]);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [actionFilter, searchQuery, pageSize]);
+
+  const paginatedLogs = useMemo(() => {
+    const start = (currentPage - 1) * pageSize;
+    return filteredLogs.slice(start, start + pageSize);
+  }, [filteredLogs, currentPage, pageSize]);
 
   return (
     <div className="page-container animate-fade-in" style={{ padding: '1.5rem', maxWidth: 1400, margin: '0 auto' }}>
@@ -146,27 +159,41 @@ export default function AdminActivityLogsPage() {
             <div style={{ fontWeight: 600 }}>No activity events recorded.</div>
           </div>
         ) : (
-          <div style={{ overflowX: 'auto' }}>
-            <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.82rem' }}>
-              <thead>
-                <tr style={{ borderBottom: '1px solid var(--color-border)', background: 'var(--color-table-header-bg)', color: 'var(--color-text-muted)', fontSize: '0.72rem', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-                  <th style={{ padding: '0.85rem 1rem' }}>Timestamp</th>
-                  <th style={{ padding: '0.85rem 1rem' }}>Initiator</th>
-                  <th style={{ padding: '0.85rem 1rem' }}>Action Code</th>
-                  <th style={{ padding: '0.85rem 1rem' }}>Entity</th>
-                  <th style={{ padding: '0.85rem 1rem' }}>Operation Details</th>
-                  <th style={{ padding: '0.85rem 1rem', textAlign: 'right' }}>Client IP</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filteredLogs.map((l) => (
-                  <tr
-                    key={l.id}
-                    style={{ borderBottom: '1px solid var(--color-border)', transition: 'background-color 0.15s ease' }}
-                    className="table-row-hover"
-                  >
+          <>
+            <PaginationControl
+              currentPage={currentPage}
+              totalItems={filteredLogs.length}
+              pageSize={pageSize}
+              onPageChange={setCurrentPage}
+              onPageSizeChange={setPageSize}
+              itemLabel="events"
+              position="top"
+            />
+            <div style={{ overflowX: 'auto' }}>
+              <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.82rem' }}>
+                <thead>
+                  <tr style={{ borderBottom: '1px solid var(--color-border)', background: 'var(--color-table-header-bg)', color: 'var(--color-text-muted)', fontSize: '0.72rem', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                    <th style={{ padding: '0.85rem 1rem', width: 46 }}>#</th>
+                    <th style={{ padding: '0.85rem 1rem' }}>Timestamp</th>
+                    <th style={{ padding: '0.85rem 1rem' }}>Initiator</th>
+                    <th style={{ padding: '0.85rem 1rem' }}>Action Code</th>
+                    <th style={{ padding: '0.85rem 1rem' }}>Entity</th>
+                    <th style={{ padding: '0.85rem 1rem' }}>Operation Details</th>
+                    <th style={{ padding: '0.85rem 1rem', textAlign: 'right' }}>Client IP</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {paginatedLogs.map((l, idx) => (
+                    <tr
+                      key={l.id}
+                      style={{ borderBottom: '1px solid var(--color-border)', transition: 'background-color 0.15s ease' }}
+                      className="table-row-hover"
+                    >
+                      <td style={{ padding: '0.85rem 1rem', fontFamily: 'monospace', fontSize: '0.75rem', fontWeight: 700, color: 'var(--color-text-muted)' }}>
+                        {(currentPage - 1) * pageSize + idx + 1}
+                      </td>
                     <td style={{ padding: '0.85rem 1rem', color: 'var(--color-text-muted)', whiteSpace: 'nowrap' }}>
-                      {new Date(l.created_at).toLocaleString()}
+                      {formatDateTime(l.created_at, { includeSeconds: true })}
                     </td>
                     <td style={{ padding: '0.85rem 1rem', fontWeight: 600, color: 'var(--color-text)' }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
@@ -190,9 +217,18 @@ export default function AdminActivityLogsPage() {
                     </td>
                   </tr>
                 ))}
-              </tbody>
-            </table>
-          </div>
+                </tbody>
+              </table>
+            </div>
+            <PaginationControl
+              currentPage={currentPage}
+              totalItems={filteredLogs.length}
+              pageSize={pageSize}
+              onPageChange={setCurrentPage}
+              itemLabel="events"
+              position="bottom"
+            />
+          </>
         )}
       </div>
     </div>

@@ -9,6 +9,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import { Minus, Plus, RotateCcw } from 'lucide-react';
 import { CONSOLE_SCENARIOS, SEVERITY_WEIGHTS, assessRisk } from './homeData';
 import { SEVERITY_TEXT } from './tokens';
+import { TiltCard3D } from './Motion3D';
 
 const LEVELS = ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'INFORMATIONAL'];
 const EMPTY = { CRITICAL: 0, HIGH: 0, MEDIUM: 0, LOW: 0, INFORMATIONAL: 0 };
@@ -102,8 +103,27 @@ export default function RiskCalculator() {
       </div>
 
       {/* Result */}
-      <div className="lg:col-span-2 hp-card p-5 sm:p-6 flex flex-col">
-        <div className="text-xs font-semibold uppercase tracking-wider text-hp-faint mb-3">Risk assessment</div>
+      <TiltCard3D maxTilt={6} className="lg:col-span-2 hp-card overflow-hidden flex flex-col">
+        <div
+          className="h-[3px] w-full shrink-0"
+          style={{ background: 'linear-gradient(90deg, #4f46e5 0%, #2563eb 50%, #0ea5e9 100%)' }}
+        />
+        <div className="p-5 sm:p-6 flex flex-col flex-1 relative">
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute -bottom-10 -right-10 w-44 h-44 rounded-full blur-3xl opacity-35 transition-colors duration-500"
+            style={{
+              background:
+                level === 'CRITICAL'
+                  ? 'rgba(220, 38, 38, 0.35)'
+                  : level === 'HIGH'
+                    ? 'rgba(234, 88, 12, 0.35)'
+                    : level === 'MEDIUM'
+                      ? 'rgba(202, 138, 4, 0.35)'
+                      : 'rgba(16, 185, 129, 0.35)',
+            }}
+          />
+          <div className="text-xs font-semibold uppercase tracking-wider text-hp-faint mb-3">Risk assessment</div>
         <div className="flex items-end gap-3 mb-1">
           <AnimatePresence mode="popLayout" initial={false}>
             <motion.span
@@ -160,7 +180,8 @@ export default function RiskCalculator() {
             <span className="absolute right-0">40+</span>
           </div>
         </div>
-      </div>
+        </div>
+      </TiltCard3D>
     </div>
   );
 }

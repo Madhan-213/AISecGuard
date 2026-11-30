@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { adminSettingsApi, adminErrorMessage } from '../api/adminClient';
 import { useToast } from '../../context/ToastContext';
+import { formatDateTime } from '../../utils/dateTime';
 
 export default function AdminSettingsPage() {
   const toast = useToast();
@@ -127,7 +128,7 @@ export default function AdminSettingsPage() {
                 </p>
                 {s.updated_by && (
                   <div style={{ fontSize: '0.7rem', color: 'var(--color-text-muted)', marginTop: '0.3rem' }}>
-                    Last updated by {s.updated_by} on {new Date(s.updated_at).toLocaleDateString()}
+                    Last updated by {s.updated_by} on {formatDateTime(s.updated_at)}
                   </div>
                 )}
               </div>

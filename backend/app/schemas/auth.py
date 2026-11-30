@@ -3,9 +3,9 @@ AISecGuard — Auth Pydantic Schemas
 Week 5: Request/response models for register, login, token operations.
 """
 
-from datetime import datetime
 from typing import Optional
 from pydantic import BaseModel, EmailStr, field_validator
+from app.utils.datetime_utils import UtcDatetime
 
 
 # ---------------------------------------------------------------------------
@@ -79,7 +79,7 @@ class UserResponse(BaseModel):
     is_active: bool
     is_admin: bool
     role: str
-    created_at: datetime
+    created_at: UtcDatetime
 
     model_config = {"from_attributes": True}
 
@@ -119,6 +119,6 @@ class QuarantineEventResponse(BaseModel):
     reason: Optional[str]
     actor_id: Optional[str] = None
     actor_email: Optional[str]
-    timestamp: datetime
+    timestamp: UtcDatetime
 
     model_config = {"from_attributes": True}

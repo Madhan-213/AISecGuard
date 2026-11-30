@@ -62,11 +62,16 @@ export default function HeroScanConsole() {
 
   return (
     <div ref={ref} className="hp-card relative overflow-hidden text-left">
+      {/* Subtle top 3D gradient edge highlight */}
+      <div
+        className="h-[3px] w-full"
+        style={{ background: 'linear-gradient(90deg, #4f46e5 0%, #2563eb 50%, #0ea5e9 100%)' }}
+      />
       {/* Window chrome */}
-      <div className="flex items-center gap-2 px-4 py-3 border-b border-hp-line bg-hp-inset">
-        <span className="w-2.5 h-2.5 rounded-full bg-hp-crit/70" />
-        <span className="w-2.5 h-2.5 rounded-full bg-hp-med/70" />
-        <span className="w-2.5 h-2.5 rounded-full bg-hp-low/70" />
+      <div className="flex items-center gap-2 px-4 py-3 border-b border-hp-line bg-hp-inset/80">
+        <span className="w-2.5 h-2.5 rounded-full bg-hp-crit/75" />
+        <span className="w-2.5 h-2.5 rounded-full bg-hp-med/75" />
+        <span className="w-2.5 h-2.5 rounded-full bg-hp-low/75" />
         <span className="ml-2 text-[11px] font-mono text-hp-faint truncate">aisecguard · scan replay</span>
       </div>
 
@@ -141,9 +146,10 @@ export default function HeroScanConsole() {
         </ol>
 
         {/* Progress beam */}
-        <div className="relative h-1 rounded-full bg-hp-inset overflow-hidden mb-4">
+        <div className="relative h-1.5 rounded-full bg-hp-inset overflow-hidden mb-4">
           <motion.div
-            className="absolute inset-y-0 left-0 bg-hp-accent rounded-full"
+            className="absolute inset-y-0 left-0 rounded-full"
+            style={{ background: 'linear-gradient(90deg, #4f46e5 0%, #2563eb 55%, #0ea5e9 100%)' }}
             animate={{ width: `${(Math.min(step, STAGES.length) / STAGES.length) * 100}%` }}
             transition={{ duration: 0.4, ease: 'easeOut' }}
           />

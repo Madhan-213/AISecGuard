@@ -1,13 +1,10 @@
 /**
- * AISecGuard — Security Dashboard (Cybersecurity SaaS Redesign)
- *
- * Professional dark navy cybersecurity aesthetic with restrained purple/blue accents,
- * clean typography, 5 compact stat cards, interactive charts, and live backend data.
- * Supports both Light and Dark modes seamlessly.
+ * AISecGuard — Security Operations Overview (Dashboard)
+ * Real-time telemetry from /api/v1/stats, /api/v1/artifacts, and /api/v1/findings.
  */
 
 import { useCallback, useEffect, useState } from 'react';
-import { useNavigate, Link } from 'react-router-dom';
+import { useNavigate } from 'react-router-dom';
 import {
   Area,
   AreaChart,
@@ -23,41 +20,55 @@ import {
   YAxis,
 } from 'recharts';
 import {
-  LayoutDashboard,
-  Boxes,
-  ScanSearch,
-  AlertTriangle,
-  Lock,
-  BadgeCheck,
-  RefreshCw,
-  Download,
-  UploadCloud,
   Activity,
-  PieChart as PieIcon,
-  History,
-  ShieldAlert,
-  BarChart3,
+  AlertTriangle,
   ArrowRight,
+  BadgeCheck,
+  Boxes,
+  Download,
   Eye,
-  Trash2,
-  X,
   FileText,
   GitBranch,
-  WifiOff,
-  CheckCircle2,
+  History,
+  LayoutDashboard,
+  Lock,
+  RefreshCw,
+  ScanSearch,
+  ShieldAlert,
+  UploadCloud,
 } from 'lucide-react';
-import { API_ORIGIN, apiErrorMessage, exportsApi, statsApi, scansApi } from '../api/client';
-import { deviceCache } from '../utils/deviceCache';
+import {
+  apiErrorMessage,
+  artifactsApi,
+  exportsApi,
+  findingsApi,
+  statsApi,
+} from '../api/client';
+import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
-import { useTheme } from '../hooks/useTheme';
+import {
+  ErrorState,
+  KpiCard,
+  LoadingState,
+  PageHeader,
+  PageShell,
+  RiskBadge,
+  SectionPanel,
+  SeverityBadge,
+  StatusBadge,
+  TypeBadge,
+  formatBytes,
+  formatDateTime,
+  formatScore,
+  formatTime,
+} from '../components/ui/AnalystUI';
 
 const RISK_COLORS = {
   CRITICAL: '#ef4444',
   HIGH: '#f97316',
   MEDIUM: '#eab308',
   LOW: '#10b981',
-  CLEAN: '#10b981',
-  UNKNOWN: '#94a3b8',
+  UNKNOWN: '#64748b',
 };
 
 const SEVERITIES = ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'INFORMATIONAL'];
@@ -66,1221 +77,627 @@ const SEV_COLORS = {
   HIGH: '#f97316',
   MEDIUM: '#eab308',
   LOW: '#10b981',
-  INFORMATIONAL: '#64748b',
+  INFORMATIONAL: '#3b82f6',
 };
-
-const TYPE_LABEL = {
-  MODEL: ['model', 'models'],
-  DATASET: ['dataset', 'datasets'],
-  DEPENDENCY: ['dependency', 'dependencies'],
-};
-
-function formatScore(rawScore) {
-  if (rawScore == null) return '0.0';
-  const num = Number(rawScore);
-  return num > 10 ? (num / 10).toFixed(1) : num.toFixed(1);
-}
-
-function formatDateTime(dateStr) {
-  if (!dateStr) return '—';
-  try {
-    const d = new Date(dateStr);
-    return d.toLocaleDateString('en-US', {
-      day: 'numeric',
-      month: 'short',
-      year: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: true,
-    });
-  } catch {
-    return dateStr;
-  }
-}
 
 function shortDate(iso) {
   if (!iso) return '';
   const d = new Date(`${iso}T00:00:00`);
-  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-}
-
-function getRiskBadge(riskLevel) {
-  const level = (riskLevel || 'UNKNOWN').toUpperCase();
-  const styles = {
-    CRITICAL: { color: '#ef4444', bg: 'rgba(239, 68, 68, 0.16)', border: 'rgba(239, 68, 68, 0.35)', label: 'Critical' },
-    HIGH:     { color: '#f97316', bg: 'rgba(249, 115, 22, 0.16)', border: 'rgba(249, 115, 22, 0.35)', label: 'High' },
-    MEDIUM:   { color: '#eab308', bg: 'rgba(234, 179, 8, 0.16)', border: 'rgba(234, 179, 8, 0.35)', label: 'Medium' },
-    LOW:      { color: '#10b981', bg: 'rgba(16, 185, 129, 0.16)', border: 'rgba(16, 185, 129, 0.35)', label: 'Low' },
-    CLEAN:    { color: '#10b981', bg: 'rgba(16, 185, 129, 0.16)', border: 'rgba(16, 185, 129, 0.35)', label: 'Clean' },
-    UNKNOWN:  { color: '#94a3b8', bg: 'rgba(148, 163, 184, 0.15)', border: 'rgba(148, 163, 184, 0.3)', label: 'Unknown' },
-  };
-  return styles[level] || styles.UNKNOWN;
-}
-
-function getTypeBadge(artifactType) {
-  const type = (artifactType || '').toUpperCase();
-  if (type.includes('MODEL')) {
-    return { label: 'Model', color: '#a855f7', bg: 'rgba(168, 85, 247, 0.15)', border: 'rgba(168, 85, 247, 0.3)' };
-  }
-  if (type.includes('DATASET')) {
-    return { label: 'Dataset', color: '#3b82f6', bg: 'rgba(59, 130, 246, 0.15)', border: 'rgba(59, 130, 246, 0.3)' };
-  }
-  if (type.includes('DEP')) {
-    return { label: 'Dependency', color: '#10b981', bg: 'rgba(16, 185, 129, 0.15)', border: 'rgba(16, 185, 129, 0.3)' };
-  }
-  return { label: artifactType || 'Artifact', color: '#8b5cf6', bg: 'rgba(139, 92, 246, 0.15)', border: 'rgba(139, 92, 246, 0.3)' };
-}
-
-/** 5 Compact KPI Stat Cards */
-function Kpi({ icon: Icon, label, value, sub, tone = '#4F7EF7', onClick }) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className="dashboard-kpi-card"
-      style={{
-        textAlign: 'left',
-        cursor: onClick ? 'pointer' : 'default',
-        width: '100%',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        gap: '0.75rem',
-        border: '1px solid var(--color-border)',
-        borderRadius: 14,
-        background: 'var(--color-surface-card)',
-        boxShadow: 'var(--card-shadow)',
-      }}
-    >
-      <div style={{ minWidth: 0, flex: 1, overflow: 'hidden' }}>
-        <div
-          style={{
-            fontSize: '0.72rem',
-            fontWeight: 700,
-            letterSpacing: '0.06em',
-            textTransform: 'uppercase',
-            color: 'var(--color-text-muted)',
-            marginBottom: '0.35rem',
-          }}
-        >
-          {label}
-        </div>
-        <div style={{ fontSize: '1.75rem', fontWeight: 800, color: 'var(--color-text)', lineHeight: 1.1 }}>
-          {value ?? 0}
-        </div>
-        {sub && (
-          <div
-            style={{
-              marginTop: '0.3rem',
-              fontSize: '0.74rem',
-              color: 'var(--color-text-muted)',
-              whiteSpace: 'nowrap',
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
-            }}
-          >
-            {sub}
-          </div>
-        )}
-      </div>
-      <div
-        style={{
-          width: 44,
-          height: 44,
-          borderRadius: 12,
-          background: `${tone}1a`,
-          border: `1px solid ${tone}33`,
-          color: tone,
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          flexShrink: 0,
-        }}
-      >
-        <Icon size={20} />
-      </div>
-    </button>
-  );
-}
-
-/** Dashboard Panel Container */
-function Panel({ icon: Icon, title, sub, action, children, style }) {
-  return (
-    <div
-      style={{
-        padding: '1.4rem 1.5rem',
-        background: 'var(--color-surface-card)',
-        border: '1px solid var(--color-border)',
-        borderRadius: 16,
-        boxShadow: 'var(--card-shadow)',
-        ...style,
-      }}
-    >
-      <div
-        style={{
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'flex-start',
-          gap: '1rem',
-          marginBottom: '1.25rem',
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem' }}>
-          {Icon && (
-            <div
-              style={{
-                width: 32,
-                height: 32,
-                borderRadius: 8,
-                background: 'rgba(139, 92, 246, 0.12)',
-                border: '1px solid rgba(139, 92, 246, 0.25)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                color: '#8b5cf6',
-                flexShrink: 0,
-              }}
-            >
-              <Icon size={17} />
-            </div>
-          )}
-          <div>
-            <h2 style={{ fontSize: '1rem', fontWeight: 700, color: 'var(--color-text)', margin: 0 }}>{title}</h2>
-            {sub && <p style={{ fontSize: '0.78rem', color: 'var(--color-text-muted)', margin: '0.2rem 0 0' }}>{sub}</p>}
-          </div>
-        </div>
-        {action}
-      </div>
-      {children}
-    </div>
-  );
+  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 }
 
 export default function DashboardPage() {
   const navigate = useNavigate();
   const toast = useToast();
-  const { theme } = useTheme();
-  const isDark = theme === 'dark';
+  const { user } = useAuth();
+  const canScan = user?.role !== 'AUDITOR';
 
   const [stats, setStats] = useState(null);
-  const [error, setError] = useState('');
+  const [recentArtifacts, setRecentArtifacts] = useState([]);
+  const [recentFindings, setRecentFindings] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [refreshedAt, setRefreshedAt] = useState(null);
+  const [error, setError] = useState('');
   const [exporting, setExporting] = useState(null);
-  const [deleteModal, setDeleteModal] = useState(null);
-  const [deleting, setDeleting] = useState(false);
+  const [refreshedAt, setRefreshedAt] = useState(null);
 
-  const fetchStats = useCallback(() => {
-    return statsApi.get().then(
-      (res) => {
-        setStats(res.data);
-        setError('');
-        setRefreshedAt(new Date());
-        setLoading(false);
-      },
-      (e) => {
-        setError(apiErrorMessage(e, 'The backend did not respond.'));
-        setLoading(false);
-      }
-    );
-  }, []);
-
-  const handleDelete = async (scan) => {
-    setDeleting(true);
+  const fetchAll = useCallback(async (showToast = false) => {
     try {
-      await scansApi.delete(scan.id, true);
-    } catch (e) {
-      console.warn('Backend delete error:', e);
+      const [statsRes, artRes, findRes] = await Promise.allSettled([
+        statsApi.get(),
+        artifactsApi.list({ limit: 5 }),
+        findingsApi.list({ limit: 6 }),
+      ]);
+
+      if (statsRes.status === 'fulfilled') {
+        setStats(statsRes.value.data);
+        setError('');
+      } else {
+        setError(apiErrorMessage(statsRes.reason, 'Failed to load dashboard telemetry.'));
+      }
+
+      if (artRes.status === 'fulfilled') {
+        setRecentArtifacts(artRes.value.data?.artifacts || []);
+      }
+      if (findRes.status === 'fulfilled') {
+        setRecentFindings(findRes.value.data?.findings || []);
+      }
+      setRefreshedAt(new Date());
+      if (showToast) toast.success('Dashboard metrics refreshed.');
+    } finally {
+      setLoading(false);
     }
-    deviceCache.deleteScan(scan.id);
-    toast.success(`Deleted scan "${scan.artifact_name || scan.id.slice(0, 8)}" and associated files.`);
-    setDeleteModal(null);
-    setDeleting(false);
-    fetchStats();
-  };
+  }, [toast]);
 
   useEffect(() => {
-    fetchStats();
-    const timer = setInterval(fetchStats, 30000);
-    return () => clearInterval(timer);
-  }, [fetchStats]);
+    fetchAll(false);
+    const timer = window.setInterval(() => fetchAll(false), 30000);
+    return () => window.clearInterval(timer);
+  }, [fetchAll]);
 
-  const load = () => {
-    setLoading(true);
-    toast.info('Refreshing scan metrics…');
-    fetchStats();
-  };
-
-  const exportFindings = async (format) => {
+  const handleExport = async (format) => {
     setExporting(format);
     try {
       await exportsApi.downloadFindings(format);
-      toast.success(`Exported findings as ${format.toUpperCase()}.`);
+      toast.success(`Exported findings (${format.toUpperCase()}).`);
     } catch (e) {
-      const msg = apiErrorMessage(e, 'Export failed.');
-      setError(msg);
-      toast.error(msg);
+      toast.error(apiErrorMessage(e, 'Export failed.'));
     } finally {
       setExporting(null);
     }
   };
 
   const tooltipStyle = {
-    background: isDark ? 'rgba(15, 23, 42, 0.95)' : '#ffffff',
+    background: 'var(--color-surface)',
     border: '1px solid var(--color-border)',
     borderRadius: 8,
     fontSize: 12,
     color: 'var(--color-text)',
-    boxShadow: '0 8px 24px rgba(0,0,0,0.2)',
+    boxShadow: '0 8px 24px rgba(0,0,0,0.18)',
   };
 
-  /* ── Header ── */
-  const header = (
-    <div
-      style={{
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        gap: '1.25rem',
-        marginBottom: '2rem',
-        flexWrap: 'wrap',
-      }}
-    >
-      <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
-        {/* Squircle Header Icon */}
-        <div
-          style={{
-            width: 50,
-            height: 50,
-            borderRadius: 14,
-            background: 'linear-gradient(135deg, rgba(147, 51, 234, 0.25) 0%, rgba(99, 102, 241, 0.15) 100%)',
-            border: '1px solid rgba(168, 85, 247, 0.35)',
-            boxShadow: '0 8px 20px -4px rgba(147, 51, 234, 0.3)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            color: '#a855f7',
-            flexShrink: 0,
-          }}
-        >
-          <LayoutDashboard size={24} />
-        </div>
-        <div>
-          <h1
-            style={{
-              fontSize: '1.75rem',
-              fontWeight: 800,
-              color: 'var(--color-text)',
-              margin: 0,
-              lineHeight: 1.2,
-              letterSpacing: '-0.02em',
-            }}
-          >
-            Security Dashboard
-          </h1>
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '0.65rem',
-              marginTop: '0.35rem',
-              fontSize: '0.84rem',
-              color: 'var(--color-text-muted)',
-              flexWrap: 'wrap',
-            }}
-          >
-            <span>Live threat intelligence, artifact integrity, and AI supply chain metrics.</span>
-            {refreshedAt && (
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.78rem' }}>
-                <span style={{ width: 6, height: 6, borderRadius: '50%', background: '#10b981' }} className="pulse-glow" />
-                <span>Refreshed {refreshedAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
-              </span>
-            )}
-          </div>
-        </div>
-      </div>
-
-      {/* Right side: Action Buttons */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-        <button
-          type="button"
-          className="btn btn-ghost"
-          onClick={load}
-          disabled={loading}
-          style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.82rem', padding: '0.45rem 0.8rem' }}
-        >
-          <RefreshCw size={14} className={loading ? 'spin' : undefined} />
-          <span>Refresh</span>
-        </button>
-        <button
-          type="button"
-          className="btn btn-ghost"
-          onClick={() => exportFindings('csv')}
-          disabled={!stats || exporting !== null}
-          style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.82rem', padding: '0.45rem 0.8rem' }}
-        >
-          <Download size={14} />
-          <span>{exporting === 'csv' ? 'Exporting…' : 'CSV'}</span>
-        </button>
-        <button
-          type="button"
-          className="btn btn-ghost"
-          onClick={() => exportFindings('json')}
-          disabled={!stats || exporting !== null}
-          style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.82rem', padding: '0.45rem 0.8rem' }}
-        >
-          <Download size={14} />
-          <span>{exporting === 'json' ? 'Exporting…' : 'JSON'}</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => navigate('/upload')}
-          style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: '0.45rem',
-            fontSize: '0.84rem',
-            fontWeight: 700,
-            padding: '0.5rem 1.1rem',
-            borderRadius: 10,
-            color: '#ffffff',
-            background: 'linear-gradient(135deg, #7c3aed 0%, #6366f1 100%)',
-            border: 'none',
-            cursor: 'pointer',
-            boxShadow: '0 4px 14px rgba(124, 58, 237, 0.35)',
-            transition: 'all 0.2s ease',
-          }}
-        >
+  const headerActions = (
+    <>
+      <button type="button" className="btn btn-ghost" onClick={() => fetchAll(true)} disabled={loading} style={{ fontSize: '0.8rem' }}>
+        <RefreshCw size={14} className={loading ? 'spin' : undefined} />
+        <span>Refresh</span>
+      </button>
+      <button type="button" className="btn btn-secondary" onClick={() => handleExport('csv')} disabled={!stats || exporting !== null} style={{ fontSize: '0.8rem' }}>
+        <Download size={14} />
+        <span>{exporting === 'csv' ? 'Exporting…' : 'Export CSV'}</span>
+      </button>
+      <button type="button" className="btn btn-secondary" onClick={() => handleExport('json')} disabled={!stats || exporting !== null} style={{ fontSize: '0.8rem' }}>
+        <Download size={14} />
+        <span>{exporting === 'json' ? 'Exporting…' : 'JSON'}</span>
+      </button>
+      {canScan && (
+        <button type="button" className="btn btn-primary" onClick={() => navigate('/upload')} style={{ fontSize: '0.8rem' }}>
           <UploadCloud size={15} />
-          <span>Upload &amp; Scan</span>
+          <span>Upload Artifact</span>
         </button>
-      </div>
-    </div>
+      )}
+    </>
   );
 
-  /* ── Loading / Error State ── */
-  if (!stats) {
+  if (loading && !stats) {
     return (
-      <div className="fade-in" style={{ padding: '1.75rem 2rem', maxWidth: 1240, margin: '0 auto' }}>
-        {header}
-        {error ? (
-          <div
-            style={{
-              textAlign: 'center',
-              padding: '3rem 1.5rem',
-              background: 'var(--color-surface-card)',
-              border: '1px solid var(--color-border)',
-              borderRadius: 16,
-              boxShadow: 'var(--card-shadow)',
-            }}
-          >
-            <WifiOff size={42} style={{ color: '#EF4444', margin: '0 auto 0.75rem' }} />
-            <h2 style={{ color: 'var(--color-text)', fontWeight: 700, fontSize: '1.15rem', margin: '0 0 0.5rem' }}>
-              Backend not reachable
-            </h2>
-            <p style={{ fontSize: '0.85rem', color: 'var(--color-text-muted)', maxWidth: 520, margin: '0 auto 1.25rem' }}>
-              Could not load data from <span className="font-mono">{API_ORIGIN}/api/v1/stats</span>. {error}
-            </p>
-            <button
-              type="button"
-              className="btn btn-primary"
-              style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', margin: '0 auto' }}
-              onClick={load}
-            >
-              <RefreshCw size={15} />
-              <span>Retry Connection</span>
-            </button>
-          </div>
-        ) : (
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', color: 'var(--color-text-muted)', padding: '3rem 0' }}>
-            <span className="spinner" style={{ width: 24, height: 24 }} />
-            <span>Loading security dashboard…</span>
-          </div>
-        )}
-      </div>
+      <PageShell>
+        <PageHeader icon={LayoutDashboard} title="Security Operations Overview" subtitle="Live AI/ML artifact integrity, static scan results, and threat intelligence." actions={headerActions} />
+        <div className="asg-panel"><LoadingState message="Synchronizing workspace telemetry…" rows={6} /></div>
+      </PageShell>
     );
   }
 
-  /* ── Data Derivations ── */
-  const types = stats.artifacts_by_type || {};
-  const typeLine =
-    Object.entries(types)
-      .map(([t, n]) => `${n} ${(TYPE_LABEL[t] || [t.toLowerCase(), t.toLowerCase()])[n === 1 ? 0 : 1]}`)
-      .join(' · ') || 'none yet';
+  if (error && !stats) {
+    return (
+      <PageShell>
+        <PageHeader icon={LayoutDashboard} title="Security Operations Overview" subtitle="Live AI/ML artifact integrity, static scan results, and threat intelligence." actions={headerActions} />
+        <div className="asg-panel"><ErrorState message={error} onRetry={() => fetchAll(true)} /></div>
+      </PageShell>
+    );
+  }
 
-  const riskData = Object.entries(stats.risk_distribution || {})
-    .filter(([, n]) => n > 0)
-    .map(([level, count]) => ({ level, count }))
-    .sort((a, b) => Object.keys(RISK_COLORS).indexOf(a.level) - Object.keys(RISK_COLORS).indexOf(b.level));
-
-  const totalRiskCount = riskData.reduce((acc, cur) => acc + cur.count, 0);
-
-  const sevData = SEVERITIES.map((s) => ({
-    severity: s === 'INFORMATIONAL' ? 'INFO' : s,
-    key: s,
-    count: stats.severity_distribution?.[s] || 0,
+  const timeline = (stats?.scans_over_time || []).map((d) => ({ ...d, label: shortDate(d.date) }));
+  const severityData = SEVERITIES.map((sev) => ({
+    name: sev === 'INFORMATIONAL' ? 'INFO' : sev,
+    raw: sev,
+    count: stats?.severity_distribution?.[sev] || 0,
+    color: SEV_COLORS[sev],
   }));
 
-  const timeline = (stats.scans_over_time || []).map((d) => ({
-    ...d,
-    label: shortDate(d.date),
-    other: Math.max(0, (d.scans || 0) - (d.high_risk || 0)),
-  }));
+  const riskDist = stats?.risk_distribution || {};
+  const riskSlices = ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'UNKNOWN']
+    .map((key) => ({ name: key, value: riskDist[key] || 0, color: RISK_COLORS[key] }))
+    .filter((s) => s.value > 0);
 
-  const empty = stats.total_scans === 0;
+  const byType = stats?.artifacts_by_type || {};
+  const totalArtifacts = stats?.total_artifacts || 0;
+  const typeRows = [
+    { key: 'MODEL', label: 'AI Models', count: byType.MODEL || 0, color: '#6366f1', path: '/models' },
+    { key: 'DATASET', label: 'Training Datasets', count: byType.DATASET || 0, color: '#0ea5e9', path: '/datasets' },
+    { key: 'DEPENDENCY', label: 'Dependency Manifests', count: byType.DEPENDENCY || 0, color: '#10b981', path: '/dependencies' },
+  ];
+
+  const quarantinedList = recentArtifacts.filter((a) => a.status === 'QUARANTINED');
+  const attentionAlerts = recentFindings.filter((f) => ['CRITICAL', 'HIGH'].includes((f.severity || '').toUpperCase()));
 
   return (
-    <div className="fade-in dashboard-page" style={{ padding: '1.75rem 2rem', maxWidth: 1240, margin: '0 auto' }}>
-      {header}
+    <PageShell>
+      <PageHeader
+        icon={LayoutDashboard}
+        title="Security Operations Overview"
+        subtitle={
+          refreshedAt
+            ? `Real-time artifact risk posture and supply chain activity · Synced at ${formatTime(refreshedAt, { includeSeconds: true })}`
+            : 'Real-time artifact risk posture and supply chain activity'
+        }
+        actions={headerActions}
+      />
 
-      {error && <div className="alert-error" style={{ marginBottom: '1.25rem' }}>{error}</div>}
-
-      {/* Empty State Banner */}
-      {empty && (
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: '1rem',
-            marginBottom: '1.5rem',
-            flexWrap: 'wrap',
-            background: 'var(--color-surface-card)',
-            border: '1px solid var(--color-border)',
-            borderRadius: 14,
-            boxShadow: 'var(--card-shadow)',
-            padding: '1.2rem 1.5rem',
-          }}
-        >
-          <div
-            style={{
-              width: 44,
-              height: 44,
-              borderRadius: 12,
-              background: 'rgba(139, 92, 246, 0.15)',
-              color: '#8b5cf6',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              flexShrink: 0,
-            }}
-          >
-            <ScanSearch size={22} />
-          </div>
-          <div style={{ flex: 1, minWidth: 200 }}>
-            <div style={{ color: 'var(--color-text)', fontWeight: 700, fontSize: '0.98rem' }}>No scans recorded yet</div>
-            <div style={{ fontSize: '0.8rem', color: 'var(--color-text-muted)', marginTop: '0.2rem' }}>
-              Upload an AI model, dataset or requirements file to scan for vulnerabilities and supply chain threats.
-            </div>
-          </div>
-          <button
-            type="button"
-            className="btn btn-primary"
-            onClick={() => navigate('/upload')}
-            style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem', fontSize: '0.84rem' }}
-          >
-            <span>Scan first artifact</span>
-            <ArrowRight size={14} />
-          </button>
-        </div>
-      )}
-
-      {/* ── 5 Compact Statistic Cards ── */}
-      <div className="kpi-grid">
-        {/* 1. Artifacts */}
-        <Kpi
+      {/* ── Security Overview KPIs (6 Metrics) ──────────────────── */}
+      <div className="asg-kpi-grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(185px, 1fr))' }}>
+        <KpiCard
           icon={Boxes}
-          label="Artifacts"
-          value={stats.total_artifacts}
-          sub={typeLine}
-          tone="#38bdf8"
-          onClick={() => navigate('/scans')}
+          label="Total Artifacts"
+          value={totalArtifacts}
+          hint={`${byType.MODEL || 0} models · ${byType.DATASET || 0} datasets · ${byType.DEPENDENCY || 0} deps`}
+          tone="#3b82f6"
+          onClick={() => navigate('/artifacts')}
         />
-
-        {/* 2. Scans Run */}
-        <Kpi
+        <KpiCard
           icon={ScanSearch}
-          label="Scans Run"
-          value={stats.total_scans}
-          sub={`Avg score ${stats.avg_risk_score}`}
-          tone="#a855f7"
+          label="Total Scans"
+          value={stats?.total_scans ?? 0}
+          hint={`Avg score ${stats?.avg_risk_score ?? 0} pts`}
+          tone="#6366f1"
           onClick={() => navigate('/scans')}
         />
-
-        {/* 3. High / Critical */}
-        <Kpi
+        <KpiCard
+          icon={ShieldAlert}
+          label="Critical Findings"
+          value={stats?.critical_findings ?? 0}
+          hint={`${stats?.total_findings ?? 0} total findings logged`}
+          tone="#ef4444"
+          onClick={() => navigate('/vulnerabilities')}
+        />
+        <KpiCard
           icon={AlertTriangle}
-          label="High / Critical"
-          value={stats.high_risk_scans}
-          sub={`${stats.known_vulnerabilities} CVEs detected`}
+          label="High-Risk Scans"
+          value={stats?.high_risk_scans ?? 0}
+          hint="HIGH or CRITICAL latest risk"
           tone="#f97316"
           onClick={() => navigate('/scans')}
         />
-
-        {/* 4. Quarantined */}
-        <Kpi
+        <KpiCard
           icon={Lock}
           label="Quarantined"
-          value={stats.quarantined_artifacts}
-          sub="Blocked from use"
-          tone="#ef4444"
+          value={stats?.quarantined_artifacts ?? 0}
+          hint="Isolated from pipeline use"
+          tone="#dc2626"
           onClick={() => navigate('/quarantine')}
         />
-
-        {/* 5. Signed */}
-        <Kpi
+        <KpiCard
           icon={BadgeCheck}
-          label="Signed"
-          value={stats.signed_artifacts}
-          sub={`${stats.lineage_links} lineage link(s)`}
+          label="Signed Artifacts"
+          value={stats?.signed_artifacts ?? 0}
+          hint={`${stats?.lineage_links ?? 0} lineage link(s)`}
           tone="#10b981"
-          onClick={() => navigate('/supply-chain')}
+          onClick={() => navigate('/integrity')}
         />
       </div>
 
-      {/* ── Two-Column Main Analytics Grid ── */}
-      <div className="dashboard-main-grid">
-        {/* LEFT COLUMN: Scan Activity & Recent Scans */}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem', minWidth: 0, width: '100%' }}>
-          {/* 1. Scan Activity Chart */}
-          <Panel
-            icon={Activity}
-            title="Scan Activity"
-            sub="Scans per day, last 14 days"
-            action={
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.85rem', fontSize: '0.74rem' }}>
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', color: 'var(--color-text-muted)' }}>
-                  <span style={{ width: 8, height: 8, borderRadius: '50%', background: '#8b5cf6' }} />
-                  Low / Medium
-                </span>
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', color: 'var(--color-text-muted)' }}>
-                  <span style={{ width: 8, height: 8, borderRadius: '50%', background: '#f97316' }} />
-                  High / Critical
-                </span>
-              </div>
-            }
-          >
-            <div style={{ height: 230, width: '100%', minWidth: 0, position: 'relative' }}>
-              {timeline.length ? (
-                <ResponsiveContainer width="100%" height="100%">
-                  <AreaChart data={timeline} margin={{ top: 8, right: 12, left: -18, bottom: 0 }}>
-                    <defs>
-                      <linearGradient id="dashOther" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="0%" stopColor="#8b5cf6" stopOpacity={0.45} />
-                        <stop offset="100%" stopColor="#8b5cf6" stopOpacity={0.02} />
-                      </linearGradient>
-                      <linearGradient id="dashHigh" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="0%" stopColor="#f97316" stopOpacity={0.45} />
-                        <stop offset="100%" stopColor="#f97316" stopOpacity={0.02} />
-                      </linearGradient>
-                    </defs>
-                    <CartesianGrid stroke="var(--color-border)" vertical={false} strokeDasharray="3 3" opacity={0.6} />
-                    <XAxis
-                      dataKey="label"
-                      tick={{ fill: 'var(--color-text-muted)', fontSize: 11 }}
-                      axisLine={false}
-                      tickLine={false}
-                      interval="preserveStartEnd"
-                    />
-                    <YAxis
-                      allowDecimals={false}
-                      tick={{ fill: 'var(--color-text-muted)', fontSize: 11 }}
-                      axisLine={false}
-                      tickLine={false}
-                    />
-                    <Tooltip contentStyle={tooltipStyle} />
-                    <Area
-                      type="monotone"
-                      dataKey="other"
-                      name="Low / Medium"
-                      stackId="1"
-                      stroke="#8b5cf6"
-                      strokeWidth={2}
-                      fill="url(#dashOther)"
-                    />
-                    <Area
-                      type="monotone"
-                      dataKey="high_risk"
-                      name="High / Critical"
-                      stackId="1"
-                      stroke="#f97316"
-                      strokeWidth={2}
-                      fill="url(#dashHigh)"
-                    />
-                  </AreaChart>
-                </ResponsiveContainer>
-              ) : (
-                <div style={{ textAlign: 'center', padding: '3rem 0', color: 'var(--color-text-muted)', fontSize: '0.85rem' }}>
-                  No activity recorded for this period.
-                </div>
-              )}
-            </div>
-          </Panel>
-
-          {/* 2. Recent Scans Table */}
-          <Panel
-            icon={History}
-            title="Recent Scans"
-            sub="Last 5 security analyses and vulnerability findings"
-            action={
-              <Link
-                to="/scans"
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '0.35rem',
-                  fontSize: '0.8rem',
-                  fontWeight: 700,
-                  color: '#8b5cf6',
-                  textDecoration: 'none',
-                  padding: '0.35rem 0.75rem',
-                  borderRadius: 8,
-                  background: isDark ? 'rgba(139, 92, 246, 0.1)' : 'rgba(139, 92, 246, 0.08)',
-                }}
-              >
-                <span>View All</span>
-                <ArrowRight size={13} />
-              </Link>
-            }
-          >
-            {stats.recent_scans?.length ? (
-              <div style={{ overflowX: 'auto', WebkitOverflowScrolling: 'touch', width: '100%' }}>
-                <table style={{ width: '100%', fontSize: '0.85rem', borderCollapse: 'collapse', minWidth: 540 }}>
-                  <thead>
-                    <tr
-                      style={{
-                        borderBottom: '1px solid var(--color-border)',
-                        color: 'var(--color-text-muted)',
-                        fontSize: '0.72rem',
-                        textTransform: 'uppercase',
-                        letterSpacing: '0.05em',
-                        textAlign: 'left',
-                      }}
-                    >
-                      <th style={{ padding: '0.65rem 0.75rem', fontWeight: 700 }}>Artifact Name</th>
-                      <th style={{ padding: '0.65rem 0.75rem', fontWeight: 700 }}>Type</th>
-                      <th style={{ padding: '0.65rem 0.75rem', fontWeight: 700 }}>Risk</th>
-                      <th style={{ padding: '0.65rem 0.75rem', fontWeight: 700 }}>Score</th>
-                      <th style={{ padding: '0.65rem 0.75rem', fontWeight: 700 }}>Scanned On</th>
-                      <th style={{ padding: '0.65rem 0.75rem', fontWeight: 700, textAlign: 'center' }}>Action</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {stats.recent_scans.slice(0, 5).map((s) => {
-                      const typeBadge = getTypeBadge(s.scan_type);
-                      const riskBadge = getRiskBadge(s.risk_level);
-                      const displayName = s.artifact_name || s.artifact_id?.slice(0, 10) || `scan_${s.id.slice(0, 6)}`;
-                      const scoreDisplay = formatScore(s.risk_score);
-
-                      return (
-                        <tr
-                          key={s.id}
-                          onClick={() => navigate(`/scans/${s.id}`)}
-                          style={{
-                            cursor: 'pointer',
-                            borderBottom: '1px solid var(--color-border)',
-                            transition: 'background-color 0.15s ease',
-                          }}
-                          onMouseEnter={(e) => {
-                            e.currentTarget.style.backgroundColor = isDark ? 'rgba(255, 255, 255, 0.025)' : 'rgba(0, 0, 0, 0.025)';
-                          }}
-                          onMouseLeave={(e) => {
-                            e.currentTarget.style.backgroundColor = 'transparent';
-                          }}
-                        >
-                          <td style={{ padding: '0.8rem 0.75rem' }}>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
-                              <FileText size={15} style={{ color: typeBadge.color, flexShrink: 0 }} />
-                              <span
-                                style={{
-                                  fontWeight: 600,
-                                  color: 'var(--color-text)',
-                                  maxWidth: 180,
-                                  overflow: 'hidden',
-                                  textOverflow: 'ellipsis',
-                                  whiteSpace: 'nowrap',
-                                }}
-                                title={displayName}
-                              >
-                                {displayName}
-                              </span>
-                            </div>
-                          </td>
-                          <td style={{ padding: '0.8rem 0.75rem' }}>
-                            <span
-                              style={{
-                                display: 'inline-block',
-                                padding: '0.2rem 0.55rem',
-                                borderRadius: 999,
-                                fontSize: '0.72rem',
-                                fontWeight: 700,
-                                color: typeBadge.color,
-                                background: typeBadge.bg,
-                                border: `1px solid ${typeBadge.border}`,
-                              }}
-                            >
-                              {typeBadge.label}
-                            </span>
-                          </td>
-                          <td style={{ padding: '0.8rem 0.75rem' }}>
-                            <span
-                              style={{
-                                display: 'inline-block',
-                                padding: '0.2rem 0.55rem',
-                                borderRadius: 999,
-                                fontSize: '0.72rem',
-                                fontWeight: 700,
-                                color: riskBadge.color,
-                                background: riskBadge.bg,
-                                border: `1px solid ${riskBadge.border}`,
-                              }}
-                            >
-                              {riskBadge.label}
-                            </span>
-                          </td>
-                          <td style={{ padding: '0.8rem 0.75rem', fontWeight: 700, color: 'var(--color-text)' }}>
-                            <span>{scoreDisplay}</span>
-                            <span style={{ fontSize: '0.74rem', color: 'var(--color-text-muted)', marginLeft: 3 }}>/ 10</span>
-                          </td>
-                          <td style={{ padding: '0.8rem 0.75rem', fontSize: '0.78rem', color: 'var(--color-text-muted)' }}>
-                            {formatDateTime(s.completed_at || s.started_at)}
-                          </td>
-                          <td style={{ padding: '0.8rem 0.75rem', textAlign: 'center' }}>
-                            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}>
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  navigate(`/scans/${s.id}`);
-                                }}
-                                title="View Scan Report"
-                                style={{
-                                  width: 30,
-                                  height: 30,
-                                  borderRadius: 8,
-                                  background: isDark ? 'rgba(255, 255, 255, 0.05)' : 'rgba(0, 0, 0, 0.04)',
-                                  border: '1px solid var(--color-border)',
-                                  color: 'var(--color-text)',
-                                  display: 'inline-flex',
-                                  alignItems: 'center',
-                                  justifyContent: 'center',
-                                  cursor: 'pointer',
-                                  transition: 'all 0.15s ease',
-                                }}
-                                onMouseEnter={(e) => {
-                                  e.currentTarget.style.color = '#8b5cf6';
-                                  e.currentTarget.style.borderColor = '#8b5cf6';
-                                }}
-                                onMouseLeave={(e) => {
-                                  e.currentTarget.style.color = 'var(--color-text)';
-                                  e.currentTarget.style.borderColor = 'var(--color-border)';
-                                }}
-                              >
-                                <Eye size={14} />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setDeleteModal(s);
-                                }}
-                                title="Delete Scanned File & Report"
-                                style={{
-                                  width: 30,
-                                  height: 30,
-                                  borderRadius: 8,
-                                  background: isDark ? 'rgba(239, 68, 68, 0.08)' : 'rgba(239, 68, 68, 0.06)',
-                                  border: '1px solid rgba(239, 68, 68, 0.25)',
-                                  color: '#ef4444',
-                                  display: 'inline-flex',
-                                  alignItems: 'center',
-                                  justifyContent: 'center',
-                                  cursor: 'pointer',
-                                  transition: 'all 0.15s ease',
-                                }}
-                                onMouseEnter={(e) => {
-                                  e.currentTarget.style.background = 'rgba(239, 68, 68, 0.2)';
-                                  e.currentTarget.style.borderColor = '#ef4444';
-                                }}
-                                onMouseLeave={(e) => {
-                                  e.currentTarget.style.background = isDark ? 'rgba(239, 68, 68, 0.08)' : 'rgba(239, 68, 68, 0.06)';
-                                  e.currentTarget.style.borderColor = 'rgba(239, 68, 68, 0.25)';
-                                }}
-                              >
-                                <Trash2 size={13} />
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            ) : (
-              <div style={{ textAlign: 'center', padding: '2.5rem 1rem', color: 'var(--color-text-muted)' }}>
-                <CheckCircle2 size={28} style={{ margin: '0 auto 0.5rem', opacity: 0.5, color: '#10b981' }} />
-                <div style={{ fontWeight: 600, color: 'var(--color-text)' }}>No scans run yet</div>
-                <div style={{ fontSize: '0.78rem', marginTop: '0.2rem' }}>
-                  Upload an artifact to begin automated vulnerability analysis.
-                </div>
-              </div>
-            )}
-          </Panel>
-        </div>
-
-        {/* RIGHT COLUMN: Risk Mix & Top Rules */}
-        <div className="dashboard-sidebar-panels">
-          {/* 3. Risk Mix Chart */}
-          <Panel icon={PieIcon} title="Risk Mix" sub="All scans by risk severity level">
-            {riskData.length ? (
-              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '1.25rem' }}>
-                <div style={{ width: 170, height: 170, position: 'relative' }}>
-                  <ResponsiveContainer width="100%" height="100%">
-                    <PieChart>
-                      <Pie
-                        data={riskData}
-                        dataKey="count"
-                        nameKey="level"
-                        innerRadius={50}
-                        outerRadius={74}
-                        paddingAngle={3}
-                        stroke="none"
-                      >
-                        {riskData.map((d) => (
-                          <Cell key={d.level} fill={RISK_COLORS[d.level] || '#64748b'} />
-                        ))}
-                      </Pie>
-                      <Tooltip contentStyle={tooltipStyle} />
-                    </PieChart>
-                  </ResponsiveContainer>
-
-                  {/* Centered Total Count in Donut */}
-                  <div
-                    style={{
-                      position: 'absolute',
-                      inset: 0,
-                      display: 'flex',
-                      flexDirection: 'column',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      pointerEvents: 'none',
-                    }}
-                  >
-                    <span style={{ fontSize: '1.35rem', fontWeight: 800, color: 'var(--color-text)', lineHeight: 1 }}>
-                      {totalRiskCount}
-                    </span>
-                    <span style={{ fontSize: '0.68rem', color: 'var(--color-text-muted)', textTransform: 'uppercase', marginTop: 2 }}>
-                      Scans
-                    </span>
-                  </div>
-                </div>
-
-                {/* Severity Breakdown Legend */}
-                <div style={{ width: '100%', display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
-                  {riskData.map((d) => {
-                    const pct = totalRiskCount > 0 ? Math.round((d.count / totalRiskCount) * 100) : 0;
-                    const badge = getRiskBadge(d.level);
-                    return (
-                      <div
-                        key={d.level}
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'space-between',
-                          padding: '0.35rem 0.55rem',
-                          borderRadius: 8,
-                          background: isDark ? 'rgba(255, 255, 255, 0.02)' : 'rgba(0, 0, 0, 0.02)',
-                          fontSize: '0.82rem',
-                        }}
-                      >
-                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.5rem', color: 'var(--color-text)' }}>
-                          <span
-                            style={{
-                              width: 9,
-                              height: 9,
-                              borderRadius: '50%',
-                              background: badge.color,
-                              flexShrink: 0,
-                            }}
-                          />
-                          <span style={{ fontWeight: 600 }}>{badge.label}</span>
-                        </span>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                          <span style={{ fontWeight: 700, color: 'var(--color-text)' }}>{d.count}</span>
-                          <span style={{ fontSize: '0.72rem', color: 'var(--color-text-muted)', minWidth: 32, textAlign: 'right' }}>
-                            {pct}%
-                          </span>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            ) : (
-              <div style={{ textAlign: 'center', padding: '2rem 1rem', color: 'var(--color-text-muted)', fontSize: '0.82rem' }}>
-                No completed scans yet.
-              </div>
-            )}
-          </Panel>
-
-          {/* 4. Top Rules Section */}
-          <Panel icon={ShieldAlert} title="Top Rules" sub="Top 5 frequently triggered security detections">
-            {stats.top_rules?.length ? (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
-                {stats.top_rules.slice(0, 5).map((r) => {
-                  const sevColor = SEV_COLORS[r.severity] || '#64748b';
-                  return (
-                    <div
-                      key={r.rule_id}
-                      style={{
-                        padding: '0.65rem 0.75rem',
-                        borderRadius: 10,
-                        background: isDark ? 'rgba(255, 255, 255, 0.025)' : 'rgba(0, 0, 0, 0.02)',
-                        border: '1px solid var(--color-border)',
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: '0.75rem',
-                      }}
-                    >
-                      <div style={{ minWidth: 0, flex: 1 }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', marginBottom: '0.2rem' }}>
-                          <span
-                            style={{
-                              width: 7,
-                              height: 7,
-                              borderRadius: '50%',
-                              background: sevColor,
-                              flexShrink: 0,
-                            }}
-                          />
-                          <span
-                            style={{
-                              fontFamily: 'monospace',
-                              fontSize: '0.75rem',
-                              fontWeight: 700,
-                              color: 'var(--color-primary)',
-                              background: isDark ? 'rgba(96, 165, 250, 0.1)' : 'rgba(79, 126, 247, 0.1)',
-                              padding: '0.1rem 0.35rem',
-                              borderRadius: 4,
-                            }}
-                          >
-                            {r.rule_id}
-                          </span>
-                        </div>
-                        <div
-                          style={{
-                            fontSize: '0.76rem',
-                            color: 'var(--color-text-muted)',
-                            whiteSpace: 'nowrap',
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                          }}
-                          title={r.title}
-                        >
-                          {r.title}
-                        </div>
-                      </div>
-
-                      <div style={{ flexShrink: 0 }}>
-                        <span
-                          style={{
-                            display: 'inline-block',
-                            padding: '0.2rem 0.55rem',
-                            borderRadius: 999,
-                            fontSize: '0.72rem',
-                            fontWeight: 700,
-                            color: sevColor,
-                            background: `${sevColor}1a`,
-                            border: `1px solid ${sevColor}33`,
-                          }}
-                        >
-                          {r.count} hits
-                        </span>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            ) : (
-              <div style={{ textAlign: 'center', padding: '2rem 1rem', color: 'var(--color-text-muted)', fontSize: '0.82rem' }}>
-                Rules appear here once scans detect vulnerabilities.
-              </div>
-            )}
-          </Panel>
-        </div>
-      </div>
-
-      {/* ── Findings by Severity (Horizontal Bar Chart) ── */}
-      <Panel
-        icon={BarChart3}
-        title="Findings by Severity"
-        sub={`${stats.total_findings || 0} findings detected across active workspace artifacts`}
-        style={{ marginBottom: '1.5rem' }}
-      >
-        <div style={{ height: 210 }}>
-          <ResponsiveContainer width="100%" height="100%">
-            <BarChart data={sevData} layout="vertical" margin={{ top: 5, right: 36, left: 4, bottom: 0 }}>
-              <XAxis type="number" allowDecimals={false} hide />
-              <YAxis
-                type="category"
-                dataKey="severity"
-                width={85}
-                tick={{ fill: 'var(--color-text-muted)', fontSize: 11 }}
-                axisLine={false}
-                tickLine={false}
-              />
-              <Tooltip contentStyle={tooltipStyle} cursor={{ fill: 'var(--color-table-row-hover)' }} />
-              <Bar dataKey="count" radius={[0, 6, 6, 0]} label={{ position: 'right', fill: 'var(--color-text-muted)', fontSize: 11 }}>
-                {sevData.map((d) => (
-                  <Cell key={d.key} fill={SEV_COLORS[d.key] || '#64748b'} />
-                ))}
-              </Bar>
-            </BarChart>
-          </ResponsiveContainer>
-        </div>
-      </Panel>
-
-      {/* ── Lineage & Scan Methodology Note ── */}
+      {/* ── Quick Actions Strip ─────────────────────────────────── */}
       <div
         style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: '0.5rem',
-          fontSize: '0.78rem',
-          color: 'var(--color-text-muted)',
-          padding: '0 0.25rem',
+          display: 'grid',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))',
+          gap: '0.75rem',
+          marginBottom: '1.35rem',
         }}
       >
-        <GitBranch size={14} style={{ color: '#8b5cf6', flexShrink: 0 }} />
-        <span>
-          High / critical threats, CVEs, and rule counts evaluate each artifact&apos;s latest scan; re-scans automatically update metrics.
-        </span>
-      </div>
-
-      {/* ── Delete Confirmation Modal ── */}
-      {deleteModal && (
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            background: 'rgba(5, 8, 16, 0.7)',
-            backdropFilter: 'blur(8px)',
-            WebkitBackdropFilter: 'blur(8px)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 1000,
-            padding: '1.5rem',
-          }}
-        >
-          <div
-            className="card fade-in"
-            style={{
-              width: '100%',
-              maxWidth: 440,
-              position: 'relative',
-              background: 'var(--color-surface)',
-              border: '1px solid var(--color-border)',
-              borderRadius: 18,
-              boxShadow: '0 20px 40px rgba(0, 0, 0, 0.4)',
-              padding: '1.75rem',
-            }}
-          >
-            <button
-              type="button"
-              onClick={() => setDeleteModal(null)}
-              style={{
-                position: 'absolute',
-                top: '1.25rem',
-                right: '1.25rem',
-                background: 'transparent',
-                border: 'none',
-                color: 'var(--color-text-muted)',
-                cursor: 'pointer',
-                padding: 4,
-              }}
-            >
-              <X size={18} />
-            </button>
-
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginBottom: '1rem' }}>
-              <div
+        {[
+          canScan && { label: 'Upload Artifact', desc: 'Ingest model, dataset, or manifest', icon: UploadCloud, path: '/upload', tone: '#2563eb' },
+          canScan && { label: 'Start New Scan', desc: 'Zero-execution static check', icon: ScanSearch, path: '/upload', tone: '#4f46e5' },
+          { label: 'Investigate Findings', desc: `${stats?.total_findings ?? 0} recorded issues`, icon: AlertTriangle, path: '/vulnerabilities', tone: '#ea580c' },
+          { label: 'Open Security Reports', desc: 'PDF & JSON remediation audits', icon: FileText, path: '/reports', tone: '#059669' },
+        ]
+          .filter(Boolean)
+          .map((item) => {
+            const Icon = item.icon;
+            return (
+              <button
+                key={item.label}
+                type="button"
+                onClick={() => navigate(item.path)}
+                className="asg-kpi"
                 style={{
-                  width: 40,
-                  height: 40,
-                  borderRadius: 10,
-                  background: 'rgba(239, 68, 68, 0.12)',
-                  color: '#ef4444',
                   display: 'flex',
                   alignItems: 'center',
-                  justifyContent: 'center',
-                  border: '1px solid rgba(239, 68, 68, 0.3)',
+                  justifyContent: 'space-between',
+                  gap: '0.75rem',
+                  padding: '0.8rem 1rem',
+                  cursor: 'pointer',
+                  textAlign: 'left',
                 }}
               >
-                <Trash2 size={20} />
+                <span style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', minWidth: 0 }}>
+                  <span style={{ width: 32, height: 32, borderRadius: 8, background: `${item.tone}15`, color: item.tone, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+                    <Icon size={16} />
+                  </span>
+                  <span style={{ minWidth: 0 }}>
+                    <span style={{ display: 'block', fontSize: '0.82rem', fontWeight: 700, color: 'var(--color-text)' }}>{item.label}</span>
+                    <span style={{ display: 'block', fontSize: '0.72rem', color: 'var(--color-text-muted)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{item.desc}</span>
+                  </span>
+                </span>
+                <ArrowRight size={14} style={{ color: 'var(--color-text-muted)', flexShrink: 0 }} />
+              </button>
+            );
+          })}
+      </div>
+
+      {/* ── Analytics Grid Row 1: Activity Timeline + Risk Mix ──── */}
+      <div className="dashboard-main-grid">
+        <SectionPanel
+          icon={Activity}
+          title="Scan Activity (Last 14 Days)"
+          subtitle="Daily completed scans vs. high-risk / critical detections"
+        >
+          {timeline.some((d) => d.scans > 0) ? (
+            <div style={{ width: '100%', height: 240 }}>
+              <ResponsiveContainer>
+                <AreaChart data={timeline} margin={{ top: 8, right: 12, left: -18, bottom: 0 }}>
+                  <defs>
+                    <linearGradient id="asgScanFill" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="5%" stopColor="#3b82f6" stopOpacity={0.28} />
+                      <stop offset="95%" stopColor="#3b82f6" stopOpacity={0} />
+                    </linearGradient>
+                    <linearGradient id="asgHighFill" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="5%" stopColor="#ef4444" stopOpacity={0.26} />
+                      <stop offset="95%" stopColor="#ef4444" stopOpacity={0} />
+                    </linearGradient>
+                  </defs>
+                  <CartesianGrid strokeDasharray="3 3" stroke="var(--color-border)" vertical={false} />
+                  <XAxis dataKey="label" tick={{ fill: 'var(--color-text-muted)', fontSize: 11 }} axisLine={false} tickLine={false} />
+                  <YAxis allowDecimals={false} tick={{ fill: 'var(--color-text-muted)', fontSize: 11 }} axisLine={false} tickLine={false} />
+                  <Tooltip contentStyle={tooltipStyle} />
+                  <Area type="monotone" dataKey="scans" name="Total Scans" stroke="#3b82f6" strokeWidth={2} fill="url(#asgScanFill)" />
+                  <Area type="monotone" dataKey="high_risk" name="High / Critical" stroke="#ef4444" strokeWidth={2} fill="url(#asgHighFill)" />
+                </AreaChart>
+              </ResponsiveContainer>
+            </div>
+          ) : (
+            <div style={{ padding: '3.25rem 1rem', textAlign: 'center', fontSize: '0.82rem', color: 'var(--color-text-muted)' }}>
+              No scan activity recorded over the past 14 days yet. Upload an artifact to begin baseline tracking.
+            </div>
+          )}
+        </SectionPanel>
+
+        <SectionPanel
+          icon={ShieldAlert}
+          title="Scan Risk Distribution"
+          subtitle="Latest risk tier breakdown across workspace scans"
+        >
+          {riskSlices.length > 0 ? (
+            <div style={{ display: 'grid', gridTemplateColumns: '140px 1fr', gap: '1rem', alignItems: 'center' }}>
+              <div style={{ width: 140, height: 150 }}>
+                <ResponsiveContainer>
+                  <PieChart>
+                    <Pie data={riskSlices} dataKey="value" nameKey="name" innerRadius={42} outerRadius={64} paddingAngle={2}>
+                      {riskSlices.map((s) => <Cell key={s.name} fill={s.color} />)}
+                    </Pie>
+                    <Tooltip contentStyle={tooltipStyle} />
+                  </PieChart>
+                </ResponsiveContainer>
               </div>
-              <div>
-                <h2 style={{ fontSize: '1.15rem', fontWeight: 800, color: 'var(--color-text)', margin: 0 }}>
-                  Delete Scanned File
-                </h2>
-                <div style={{ fontSize: '0.74rem', color: 'var(--color-text-muted)' }}>Permanently remove scan record &amp; file</div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                {riskSlices.map((s) => (
+                  <div key={s.name} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '0.8rem' }}>
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem', color: 'var(--color-text-muted)', fontWeight: 600 }}>
+                      <span style={{ width: 8, height: 8, borderRadius: '50%', background: s.color }} />
+                      {s.name}
+                    </span>
+                    <span className="tabular-nums" style={{ fontWeight: 700, color: 'var(--color-text)' }}>{s.value}</span>
+                  </div>
+                ))}
               </div>
             </div>
+          ) : (
+            <div style={{ padding: '2.5rem 1rem', textAlign: 'center', fontSize: '0.82rem', color: 'var(--color-text-muted)' }}>
+              No risk ratings computed yet.
+            </div>
+          )}
+        </SectionPanel>
+      </div>
 
-            <p style={{ fontSize: '0.85rem', color: 'var(--color-text-muted)', lineHeight: 1.5, marginBottom: '1.25rem' }}>
-              Are you sure you want to delete{' '}
-              <strong style={{ color: 'var(--color-text)' }}>
-                {deleteModal.artifact_name || deleteModal.filename || deleteModal.id.slice(0, 8)}
-              </strong>
-              ? This action will permanently remove the evaluation findings and delete the stored artifact file from storage.
-            </p>
+      {/* ── Analytics Grid Row 2: Severity Bars + Artifact Distribution + Top Rules ── */}
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 300px), 1fr))', gap: '1.15rem', marginBottom: '1.35rem' }}>
+        <SectionPanel icon={AlertTriangle} title="Findings by Severity" subtitle="Cumulative detection counts by severity level">
+          <div style={{ width: '100%', height: 205 }}>
+            <ResponsiveContainer>
+              <BarChart data={severityData} margin={{ top: 8, right: 8, left: -20, bottom: 0 }}>
+                <CartesianGrid strokeDasharray="3 3" stroke="var(--color-border)" vertical={false} />
+                <XAxis dataKey="name" tick={{ fill: 'var(--color-text-muted)', fontSize: 10 }} axisLine={false} tickLine={false} />
+                <YAxis allowDecimals={false} tick={{ fill: 'var(--color-text-muted)', fontSize: 11 }} axisLine={false} tickLine={false} />
+                <Tooltip contentStyle={tooltipStyle} />
+                <Bar dataKey="count" name="Findings" radius={[6, 6, 0, 0]}>
+                  {severityData.map((entry) => <Cell key={entry.raw} fill={entry.color} />)}
+                </Bar>
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+        </SectionPanel>
 
-            <div style={{ display: 'flex', gap: '0.75rem', justifyContent: 'flex-end' }}>
-              <button
-                type="button"
-                className="btn btn-ghost"
-                disabled={deleting}
-                onClick={() => setDeleteModal(null)}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={deleting}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '0.45rem',
-                  fontSize: '0.85rem',
-                  fontWeight: 700,
-                  padding: '0.5rem 1.1rem',
-                  borderRadius: 10,
-                  color: '#ffffff',
-                  background: 'linear-gradient(135deg, #ef4444 0%, #dc2626 100%)',
-                  border: 'none',
-                  cursor: deleting ? 'not-allowed' : 'pointer',
-                  opacity: deleting ? 0.7 : 1,
-                  boxShadow: '0 4px 14px rgba(239, 68, 68, 0.4)',
-                }}
-                onClick={() => handleDelete(deleteModal)}
-              >
-                {deleting ? (
-                  <>
-                    <span className="spinner" style={{ width: 14, height: 14 }} />
-                    <span>Deleting…</span>
-                  </>
-                ) : (
-                  <>
-                    <Trash2 size={14} />
-                    <span>Delete Permanently</span>
-                  </>
-                )}
-              </button>
+        <SectionPanel icon={Boxes} title="Artifact Scanner Mix" subtitle="Uploaded models, datasets, and dependency manifests">
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.95rem' }}>
+            {typeRows.map((row) => {
+              const pct = totalArtifacts ? Math.round((row.count / totalArtifacts) * 100) : 0;
+              return (
+                <div key={row.key}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.35rem', fontSize: '0.82rem' }}>
+                    <button
+                      type="button"
+                      onClick={() => navigate(row.path)}
+                      style={{ background: 'none', border: 'none', padding: 0, color: 'var(--color-text)', fontWeight: 600, cursor: 'pointer' }}
+                    >
+                      {row.label}
+                    </button>
+                    <span className="tabular-nums" style={{ color: 'var(--color-text-muted)', fontWeight: 600 }}>
+                      {row.count} ({pct}%)
+                    </span>
+                  </div>
+                  <div style={{ height: 7, borderRadius: 999, background: 'var(--color-border-subtle)', overflow: 'hidden' }}>
+                    <div style={{ width: `${pct}%`, height: '100%', background: row.color, borderRadius: 999, transition: 'width 0.4s ease' }} />
+                  </div>
+                </div>
+              );
+            })}
+            <div style={{ paddingTop: '0.5rem', borderTop: '1px solid var(--color-border)', display: 'flex', justifyContent: 'space-between', fontSize: '0.78rem', color: 'var(--color-text-muted)' }}>
+              <span>Known CVEs matched (DEP-007)</span>
+              <strong className="tabular-nums" style={{ color: 'var(--color-text)' }}>{stats?.known_vulnerabilities ?? 0}</strong>
             </div>
           </div>
-        </div>
-      )}
-    </div>
+        </SectionPanel>
+
+        <SectionPanel
+          icon={GitBranch}
+          title="Most Frequent Rules"
+          subtitle="Top triggered detection rules in latest scans"
+          action={
+            <button type="button" className="btn btn-ghost" onClick={() => navigate('/vulnerabilities')} style={{ fontSize: '0.74rem', padding: '0.28rem 0.6rem' }}>
+              All Findings
+            </button>
+          }
+        >
+          {(stats?.top_rules || []).length > 0 ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
+              {stats.top_rules.map((r) => (
+                <button
+                  key={r.rule_id}
+                  type="button"
+                  onClick={() => navigate(`/vulnerabilities?search=${encodeURIComponent(r.rule_id)}`)}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: '0.6rem',
+                    padding: '0.55rem 0.7rem',
+                    borderRadius: 9,
+                    border: '1px solid var(--color-border)',
+                    background: 'var(--color-card-subtle-bg)',
+                    cursor: 'pointer',
+                    textAlign: 'left',
+                    width: '100%',
+                  }}
+                >
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+                      <span className="font-mono" style={{ fontSize: '0.72rem', fontWeight: 700, color: 'var(--color-primary)' }}>{r.rule_id}</span>
+                      <SeverityBadge level={r.severity} compact />
+                    </div>
+                    <div style={{ fontSize: '0.78rem', fontWeight: 600, color: 'var(--color-text)', marginTop: 3, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                      {r.title}
+                    </div>
+                  </div>
+                  <span className="tabular-nums" style={{ fontWeight: 800, fontSize: '0.88rem', color: 'var(--color-text)', flexShrink: 0 }}>
+                    {r.count}
+                  </span>
+                </button>
+              ))}
+            </div>
+          ) : (
+            <div style={{ padding: '2rem 0.5rem', textAlign: 'center', fontSize: '0.8rem', color: 'var(--color-text-muted)' }}>
+              No recurring detection rules triggered yet.
+            </div>
+          )}
+        </SectionPanel>
+      </div>
+
+      {/* ── Security Alerts + Recent Activity Grid ──────────────── */}
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 340px), 1fr))', gap: '1.15rem', marginBottom: '1.35rem' }}>
+        <SectionPanel
+          icon={ShieldAlert}
+          title="Security Alerts Requiring Attention"
+          subtitle="Critical/High findings and quarantined artifacts"
+          action={
+            <button type="button" className="btn btn-ghost" onClick={() => navigate('/vulnerabilities')} style={{ fontSize: '0.74rem', padding: '0.28rem 0.6rem' }}>
+              Investigate
+            </button>
+          }
+        >
+          {attentionAlerts.length === 0 && quarantinedList.length === 0 ? (
+            <div style={{ padding: '1.5rem 0.5rem', textAlign: 'center', fontSize: '0.82rem', color: 'var(--color-text-muted)' }}>
+              No high or critical security alerts require immediate triage.
+            </div>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
+              {quarantinedList.slice(0, 2).map((a) => (
+                <div
+                  key={a.id}
+                  onClick={() => navigate('/quarantine')}
+                  style={{
+                    padding: '0.65rem 0.8rem',
+                    borderRadius: 9,
+                    border: '1px solid rgba(239,68,68,0.28)',
+                    background: 'rgba(239,68,68,0.06)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: '0.6rem',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontSize: '0.72rem', fontWeight: 700, color: '#ef4444' }}>QUARANTINED ARTIFACT</div>
+                    <div style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--color-text)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {a.original_filename}
+                    </div>
+                  </div>
+                  <StatusBadge status="QUARANTINED" />
+                </div>
+              ))}
+              {attentionAlerts.slice(0, 4).map((f) => (
+                <div
+                  key={f.id}
+                  onClick={() => navigate(f.scan_id ? `/scans/${f.scan_id}` : '/vulnerabilities')}
+                  style={{
+                    padding: '0.65rem 0.8rem',
+                    borderRadius: 9,
+                    border: '1px solid var(--color-border)',
+                    background: 'var(--color-card-subtle-bg)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: '0.6rem',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                      <span className="font-mono" style={{ fontSize: '0.7rem', color: 'var(--color-primary)', fontWeight: 700 }}>{f.rule_id}</span>
+                      <span style={{ fontSize: '0.78rem', fontWeight: 600, color: 'var(--color-text)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {f.title}
+                      </span>
+                    </div>
+                  </div>
+                  <SeverityBadge level={f.severity} compact />
+                </div>
+              ))}
+            </div>
+          )}
+        </SectionPanel>
+
+        <SectionPanel
+          icon={Boxes}
+          title="Recently Uploaded Artifacts"
+          subtitle="Latest artifacts registered in this workspace"
+          action={
+            <button type="button" className="btn btn-ghost" onClick={() => navigate('/artifacts')} style={{ fontSize: '0.74rem', padding: '0.28rem 0.6rem' }}>
+              Registry
+            </button>
+          }
+        >
+          {recentArtifacts.length === 0 ? (
+            <div style={{ padding: '1.5rem 0.5rem', textAlign: 'center', fontSize: '0.82rem', color: 'var(--color-text-muted)' }}>
+              No artifacts uploaded yet.
+            </div>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+              {recentArtifacts.map((a) => (
+                <div
+                  key={a.id}
+                  onClick={() => navigate(`/artifacts/${a.id}`)}
+                  style={{
+                    padding: '0.6rem 0.8rem',
+                    borderRadius: 9,
+                    border: '1px solid var(--color-border)',
+                    background: 'var(--color-card-subtle-bg)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: '0.6rem',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontSize: '0.82rem', fontWeight: 600, color: 'var(--color-text)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {a.original_filename}
+                    </div>
+                    <div style={{ fontSize: '0.72rem', color: 'var(--color-text-muted)', marginTop: 2 }}>
+                      {formatBytes(a.file_size)} · {formatDateTime(a.uploaded_at)}
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexShrink: 0 }}>
+                    <TypeBadge type={a.artifact_type} />
+                    <StatusBadge status={a.status} />
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </SectionPanel>
+      </div>
+
+      {/* ── Recent Scans Table ──────────────────────────────────── */}
+      <SectionPanel
+        icon={History}
+        title="Recent Security Scans"
+        subtitle="Latest evaluations across models, datasets, and dependencies"
+        noPadding
+        action={
+          <button type="button" className="btn btn-ghost" onClick={() => navigate('/scans')} style={{ fontSize: '0.76rem', padding: '0.3rem 0.65rem' }}>
+            View All Scans →
+          </button>
+        }
+      >
+        {(stats?.recent_scans || []).length === 0 ? (
+          <div style={{ padding: '2.5rem', textAlign: 'center', color: 'var(--color-text-muted)', fontSize: '0.84rem' }}>
+            No completed or running scans yet. Click <strong>Upload Artifact</strong> to start your first inspection.
+          </div>
+        ) : (
+          <div style={{ overflowX: 'auto' }}>
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>Artifact</th>
+                  <th>Type</th>
+                  <th>Risk Tier</th>
+                  <th>Threat Score</th>
+                  <th>Findings</th>
+                  <th>Status</th>
+                  <th>Started</th>
+                  <th style={{ textAlign: 'right' }}>Report</th>
+                </tr>
+              </thead>
+              <tbody>
+                {stats.recent_scans.map((s) => (
+                  <tr key={s.id} style={{ cursor: 'pointer' }} onClick={() => navigate(`/scans/${s.id}`)}>
+                    <td style={{ fontWeight: 600 }}>{s.artifact_name || s.id.slice(0, 8)}</td>
+                    <td><TypeBadge type={s.scan_type} /></td>
+                    <td><RiskBadge level={s.risk_level} compact /></td>
+                    <td className="font-mono tabular-nums" style={{ fontWeight: 700 }}>{formatScore(s.risk_score)} pts</td>
+                    <td className="tabular-nums">{s.findings_count ?? 0}</td>
+                    <td><StatusBadge status={s.status} /></td>
+                    <td style={{ fontSize: '0.78rem', color: 'var(--color-text-muted)' }}>{formatDateTime(s.started_at)}</td>
+                    <td style={{ textAlign: 'right' }}>
+                      <button
+                        type="button"
+                        className="btn btn-ghost"
+                        style={{ padding: '0.28rem 0.6rem', fontSize: '0.76rem' }}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          navigate(`/scans/${s.id}`);
+                        }}
+                      >
+                        <Eye size={13} />
+                        <span>Inspect</span>
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </SectionPanel>
+    </PageShell>
   );
 }

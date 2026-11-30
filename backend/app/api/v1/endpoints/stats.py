@@ -25,6 +25,7 @@ from app.models.artifact import Artifact
 from app.models.lineage import LineageEdge
 from app.models.signature import ArtifactSignature
 from app.services.queries import latest_scan_ids, plain
+from app.utils.datetime_utils import utc_isoformat
 
 TIMELINE_DAYS = 14
 TOP_RULES = 5
@@ -131,8 +132,8 @@ def get_stats(
             "status": s.status,
             "risk_level": s.risk_level,
             "risk_score": s.risk_score,
-            "started_at": s.started_at.isoformat() if s.started_at else None,
-            "completed_at": s.completed_at.isoformat() if s.completed_at else None,
+            "started_at": utc_isoformat(s.started_at),
+            "completed_at": utc_isoformat(s.completed_at),
         }
         for s in recent_scans_rows
     ]

@@ -15,6 +15,8 @@ import {
   Clock,
 } from 'lucide-react';
 import { adminSecurityApi, adminErrorMessage } from '../api/adminClient';
+import PaginationControl from '../../components/PaginationControl';
+import { formatDateTime } from '../../utils/dateTime';
 
 export default function AdminLoginHistoryPage() {
   const [logins, setLogins] = useState([]);
@@ -23,6 +25,8 @@ export default function AdminLoginHistoryPage() {
 
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [searchQuery, setSearchQuery] = useState('');
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
 
   const fetchLogins = async () => {
     try {
@@ -57,6 +61,15 @@ export default function AdminLoginHistoryPage() {
       return statusMatch && searchMatch;
     });
   }, [logins, statusFilter, searchQuery]);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [statusFilter, searchQuery, pageSize]);
+
+  const paginated = useMemo(() => {
+    const start = (currentPage - 1) * pageSize;
+    return filtered.slice(start, start + pageSize);
+  }, [filtered, currentPage, pageSize]);
 
   return (
     <div className="page-container animate-fade-in" style={{ padding: '1.5rem', maxWidth: 1400, margin: '0 auto' }}>
@@ -152,27 +165,41 @@ export default function AdminLoginHistoryPage() {
             <div style={{ fontWeight: 600 }}>No login records found.</div>
           </div>
         ) : (
-          <div style={{ overflowX: 'auto' }}>
-            <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.82rem' }}>
-              <thead>
-                <tr style={{ borderBottom: '1px solid var(--color-border)', background: 'var(--color-table-header-bg)', color: 'var(--color-text-muted)', fontSize: '0.72rem', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-                  <th style={{ padding: '0.85rem 1rem' }}>Timestamp</th>
-                  <th style={{ padding: '0.85rem 1rem' }}>User Email</th>
-                  <th style={{ padding: '0.85rem 1rem' }}>Status</th>
-                  <th style={{ padding: '0.85rem 1rem' }}>Failure Reason</th>
-                  <th style={{ padding: '0.85rem 1rem' }}>Client IP</th>
-                  <th style={{ padding: '0.85rem 1rem' }}>User-Agent</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filtered.map((l) => (
-                  <tr
-                    key={l.id}
-                    style={{ borderBottom: '1px solid var(--color-border)', transition: 'background-color 0.15s ease' }}
-                    className="table-row-hover"
-                  >
+          <>
+            <PaginationControl
+              currentPage={currentPage}
+              totalItems={filtered.length}
+              pageSize={pageSize}
+              onPageChange={setCurrentPage}
+              onPageSizeChange={setPageSize}
+              itemLabel="login attempts"
+              position="top"
+            />
+            <div style={{ overflowX: 'auto' }}>
+              <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.82rem' }}>
+                <thead>
+                  <tr style={{ borderBottom: '1px solid var(--color-border)', background: 'var(--color-table-header-bg)', color: 'var(--color-text-muted)', fontSize: '0.72rem', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                    <th style={{ padding: '0.85rem 1rem', width: 46 }}>#</th>
+                    <th style={{ padding: '0.85rem 1rem' }}>Timestamp</th>
+                    <th style={{ padding: '0.85rem 1rem' }}>User Email</th>
+                    <th style={{ padding: '0.85rem 1rem' }}>Status</th>
+                    <th style={{ padding: '0.85rem 1rem' }}>Failure Reason</th>
+                    <th style={{ padding: '0.85rem 1rem' }}>Client IP</th>
+                    <th style={{ padding: '0.85rem 1rem' }}>User-Agent</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {paginated.map((l, idx) => (
+                    <tr
+                      key={l.id}
+                      style={{ borderBottom: '1px solid var(--color-border)', transition: 'background-color 0.15s ease' }}
+                      className="table-row-hover"
+                    >
+                      <td style={{ padding: '0.85rem 1rem', fontFamily: 'monospace', fontSize: '0.75rem', fontWeight: 700, color: 'var(--color-text-muted)' }}>
+                        {(currentPage - 1) * pageSize + idx + 1}
+                      </td>
                     <td style={{ padding: '0.85rem 1rem', color: 'var(--color-text-muted)', whiteSpace: 'nowrap' }}>
-                      {new Date(l.login_time).toLocaleString()}
+                      {formatDateTime(l.login_time, { includeSeconds: true })}
                     </td>
                     <td style={{ padding: '0.85rem 1rem', fontWeight: 600, color: 'var(--color-text)' }}>
                       {l.email}
@@ -199,9 +226,18 @@ export default function AdminLoginHistoryPage() {
                     </td>
                   </tr>
                 ))}
-              </tbody>
-            </table>
-          </div>
+                </tbody>
+              </table>
+            </div>
+            <PaginationControl
+              currentPage={currentPage}
+              totalItems={filtered.length}
+              pageSize={pageSize}
+              onPageChange={setCurrentPage}
+              itemLabel="login attempts"
+              position="bottom"
+            />
+          </>
         )}
       </div>
     </div>

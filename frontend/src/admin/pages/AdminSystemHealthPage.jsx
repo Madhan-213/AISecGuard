@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { adminHealthApi, adminErrorMessage } from '../api/adminClient';
 import { useToast } from '../../context/ToastContext';
+import { formatDateTime } from '../../utils/dateTime';
 
 export default function AdminSystemHealthPage() {
   const toast = useToast();
@@ -347,7 +348,7 @@ export default function AdminSystemHealthPage() {
               <div style={{ padding: '0.75rem 1rem', background: 'rgba(255, 255, 255, 0.02)', borderRadius: 8, border: '1px solid var(--color-border)' }}>
                 <div style={{ fontSize: '0.7rem', color: 'var(--color-text-muted)' }}>Telemetry Timestamp</div>
                 <div style={{ fontSize: '0.82rem', fontWeight: 600, color: 'var(--color-text-muted)', marginTop: '0.2rem' }}>
-                  {health?.timestamp ? new Date(health.timestamp).toLocaleTimeString() : 'N/A'}
+                  {health?.timestamp ? formatDateTime(health.timestamp, { includeSeconds: true }) : 'N/A'}
                 </div>
               </div>
             </div>

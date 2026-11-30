@@ -13,6 +13,8 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
+from tests.supply_chain_helpers import auth_headers
+
 
 def test_e2e_register_upload_scan_quarantine_export(client: TestClient):
     """Full lifecycle: register -> login -> scan model -> quarantine -> export reports."""
@@ -34,6 +36,7 @@ def test_e2e_register_upload_scan_quarantine_export(client: TestClient):
     scan_resp = client.post(
         "/api/v1/scans/model",
         files={"file": ("compromised_weights.bin", io.BytesIO(model_bytes), "application/octet-stream")},
+        headers=headers,
     )
     assert scan_resp.status_code == 201
     scan = scan_resp.json()
@@ -51,23 +54,25 @@ def test_e2e_register_upload_scan_quarantine_export(client: TestClient):
     assert q_resp.json()["action"] == "QUARANTINE"
 
     # 4. Export JSON report
-    json_resp = client.get(f"/api/v1/scans/{scan_id}/report?format=json")
+    json_resp = client.get(f"/api/v1/scans/{scan_id}/report?format=json", headers=headers)
     assert json_resp.status_code == 200
     report_data = json_resp.json()
     assert report_data["scan"]["id"] == scan_id
     assert report_data["artifact"]["id"] == artifact_id
 
     # 5. Export PDF report
-    pdf_resp = client.get(f"/api/v1/scans/{scan_id}/report?format=pdf")
+    pdf_resp = client.get(f"/api/v1/scans/{scan_id}/report?format=pdf", headers=headers)
     assert pdf_resp.status_code == 200
     assert pdf_resp.content.startswith(b"%PDF-")
 
 
 def test_quarantine_rejects_unauthenticated_request(client: TestClient):
     """Quarantine must return HTTP 401 when called without Bearer token."""
+    hdr = auth_headers(client, email="seed_unauth_q@example.com")
     scan_resp = client.post(
         "/api/v1/scans/model",
         files={"file": ("unauth_model.pkl", io.BytesIO(b"content"), "application/octet-stream")},
+        headers=hdr,
     )
     art_id = scan_resp.json()["artifact_id"]
 
@@ -95,6 +100,7 @@ def test_quarantine_event_actor_matches_logged_in_user(client: TestClient):
     scan_resp = client.post(
         "/api/v1/scans/model",
         files={"file": ("audit_model.pkl", io.BytesIO(b"content"), "application/octet-stream")},
+        headers=headers,
     )
     art_id = scan_resp.json()["artifact_id"]
 
@@ -111,13 +117,15 @@ def test_quarantine_event_actor_matches_logged_in_user(client: TestClient):
 
 def test_scan_status_stream_sse(client: TestClient):
     """SSE endpoint streams phase updates with text/event-stream media type."""
+    hdr = auth_headers(client, email="sse_tester@example.com")
     scan_resp = client.post(
         "/api/v1/scans/model",
         files={"file": ("sse_model.pkl", io.BytesIO(b"content"), "application/octet-stream")},
+        headers=hdr,
     )
     scan_id = scan_resp.json()["id"]
 
-    sse_resp = client.get(f"/api/v1/scans/{scan_id}/status")
+    sse_resp = client.get(f"/api/v1/scans/{scan_id}/status", headers=hdr)
     assert sse_resp.status_code == 200
     assert "text/event-stream" in sse_resp.headers["content-type"]
     text = sse_resp.text
@@ -138,6 +146,7 @@ def test_full_quarantine_and_release_lifecycle(client: TestClient):
     scan_resp = client.post(
         "/api/v1/scans/model",
         files={"file": ("lifecycle_test.bin", io.BytesIO(b"content"), "application/octet-stream")},
+        headers=headers,
     )
     art_id = scan_resp.json()["artifact_id"]
 
