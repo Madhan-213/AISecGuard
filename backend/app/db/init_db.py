@@ -117,8 +117,8 @@ DEFAULT_POLICIES = [
     },
     {
         "key": "auto_quarantine_critical",
-        "name": "Auto-Quarantine High & Critical Threats",
-        "description": "Automatically isolates artifacts flagged with risk score >= 7.0 into quarantine sandbox.",
+        "name": "Auto-Quarantine Critical Threats",
+        "description": "Automatically isolates artifacts flagged with CRITICAL risk (score >= 30) into quarantine sandbox.",
         "category": "QUARANTINE",
         "value_type": "BOOLEAN",
         "value": "true",

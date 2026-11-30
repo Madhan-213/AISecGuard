@@ -12,10 +12,16 @@ import uuid
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile, File, Form, status
+from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
 from app.db.session import get_db
-from app.core.dependencies import get_current_user
+from app.core.dependencies import (
+    LOCAL_ANALYST_ID,
+    assert_resource_access,
+    get_analyst_or_admin,
+    get_current_user,
+)
 from app.core.limiter import limiter
 from app.core.config import settings
 from app.models.artifact import Artifact
@@ -23,10 +29,10 @@ from app.models.user import User
 from app.models.provenance import ProvenanceRecord
 from app.models.activity_log import ActivityLog
 from app.models.notification import Notification
-from app.models.enums import ArtifactType, ArtifactStatus
+from app.models.enums import ArtifactType, ArtifactStatus, UserRole
 from app.schemas.artifact import ArtifactResponse, ArtifactListResponse
-from app.utils.hashing import compute_sha256_stream
-from app.utils.storage import build_safe_storage_path, save_upload
+from app.services.policy_service import get_effective_max_upload_mb, is_policy_active
+from app.utils.storage import build_safe_storage_path, save_upload_stream
 
 router = APIRouter()
 
@@ -75,7 +81,7 @@ async def upload_artifact(
     expected_sha256: str | None = Form(
         None, description="Optional SHA-256 the file should have (e.g. as published by the model hub)"
     ),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_analyst_or_admin),
     db: Session = Depends(get_db),
 ):
     """Upload an artifact and create its provenance baseline."""
@@ -87,6 +93,12 @@ async def upload_artifact(
         )
 
     original_filename = file.filename
+
+    if is_policy_active(db, "require_provenance_hash", default=False) and not expected_sha256:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Active security policy requires expected_sha256 during artifact upload.",
+        )
 
     if expected_sha256:
         expected_sha256 = expected_sha256.strip().lower()
@@ -108,36 +120,14 @@ async def upload_artifact(
             ),
         )
 
-    # Read file content
-    content = await file.read()
-
-    if len(content) == 0:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Uploaded file is empty.",
-        )
-
-    max_bytes = settings.MAX_UPLOAD_SIZE_MB * 1024 * 1024
-    if len(content) > max_bytes:
-        raise HTTPException(
-            status_code=413,
-            detail=(
-                f"File size {len(content)} bytes exceeds maximum allowed "
-                f"{settings.MAX_UPLOAD_SIZE_MB} MB ({max_bytes} bytes)."
-            ),
-        )
-
     # --- Determine artifact type ---
     artifact_type = ext_map[ext]
 
-    # --- Compute SHA-256 ---
-    sha256 = compute_sha256_bytes_local(content)
-
-    # --- Build safe storage path ---
+    # --- Stream upload directly to safe storage with size cap + incremental SHA-256 ---
+    max_mb = get_effective_max_upload_mb(db)
+    max_bytes = max_mb * 1024 * 1024
     safe_filename, storage_path = build_safe_storage_path(original_filename)
-
-    # --- Save file ---
-    save_upload(content, storage_path)
+    file_size, sha256 = await save_upload_stream(file, storage_path, max_bytes=max_bytes)
 
     # --- Persist Artifact ---
     artifact = Artifact(
@@ -145,7 +135,7 @@ async def upload_artifact(
         filename=safe_filename,
         original_filename=original_filename,
         artifact_type=artifact_type.value,
-        file_size=len(content),
+        file_size=file_size,
         file_extension=ext,
         sha256=sha256,
         storage_path=storage_path,
@@ -161,7 +151,7 @@ async def upload_artifact(
         source_url=source_url,
         sha256_hash=sha256,
         expected_sha256=expected_sha256 or None,
-        file_size=len(content),
+        file_size=file_size,
         uploader_id=current_user.id if current_user else None,
     )
     db.add(provenance)
@@ -173,7 +163,7 @@ async def upload_artifact(
         action="ARTIFACT_UPLOAD",
         entity_type="ARTIFACT",
         entity_id=artifact.id,
-        details=f"Uploaded {original_filename} ({artifact_type.value}, {len(content)} bytes)",
+        details=f"Uploaded {original_filename} ({artifact_type.value}, {file_size} bytes)",
     )
     db.add(act_log)
 
@@ -217,11 +207,10 @@ def list_artifacts(
     from sqlalchemy import select, func
 
     query = select(Artifact)
-    if current_user:
-        query = query.where(Artifact.user_id == current_user.id)
-
     count_query = select(func.count(Artifact.id))
-    if current_user:
+    privileged_roles = {UserRole.ADMIN.value, UserRole.SUPER_ADMIN.value, UserRole.AUDITOR.value}
+    if current_user and current_user.id != LOCAL_ANALYST_ID and current_user.role not in privileged_roles:
+        query = query.where(Artifact.user_id == current_user.id)
         count_query = count_query.where(Artifact.user_id == current_user.id)
 
     total = db.execute(count_query).scalar_one()
@@ -243,6 +232,7 @@ def list_artifacts(
 )
 def get_artifact(
     artifact_id: str,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     """Retrieve a single artifact by its UUID."""
@@ -252,7 +242,53 @@ def get_artifact(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Artifact not found: {artifact_id}",
         )
+    assert_resource_access(current_user, artifact.user_id, action="view")
     return artifact
+
+
+@router.get(
+    "/{artifact_id}/download",
+    summary="Download an artifact binary (blocked while quarantined)",
+)
+def download_artifact(
+    artifact_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Download an artifact's raw file if it is not quarantined."""
+    artifact = db.get(Artifact, artifact_id)
+    if artifact is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Artifact not found: {artifact_id}",
+        )
+    assert_resource_access(current_user, artifact.user_id, action="download")
+
+    if artifact.status == ArtifactStatus.QUARANTINED.value:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Artifact is quarantined and cannot be downloaded.",
+        )
+
+    storage_file = Path(artifact.storage_path)
+    if not storage_file.is_file():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Stored artifact file could not be located on disk.",
+        )
+
+    safe_download_name = (
+        Path(artifact.original_filename or "artifact.bin")
+        .name.replace('"', "")
+        .replace("\r", "")
+        .replace("\n", "")
+        or "artifact.bin"
+    )
+    return FileResponse(
+        path=str(storage_file),
+        filename=safe_download_name,
+        media_type="application/octet-stream",
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -266,7 +302,7 @@ def get_artifact(
 )
 def delete_artifact(
     artifact_id: str,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_analyst_or_admin),
     db: Session = Depends(get_db),
 ):
     """
@@ -279,11 +315,7 @@ def delete_artifact(
             detail=f"Artifact not found: {artifact_id}",
         )
 
-    if current_user and artifact.user_id and artifact.user_id != current_user.id and not getattr(current_user, "is_admin", False):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="You do not have permission to delete this artifact.",
-        )
+    assert_resource_access(current_user, artifact.user_id, allow_auditor=False, action="delete")
 
     # Delete physical file from disk
     try:

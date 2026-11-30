@@ -9,8 +9,9 @@ from sqlalchemy.orm import Session
 from sqlalchemy import select, func, desc
 
 from app.db.session import get_db
-from app.core.dependencies import get_current_user
+from app.core.dependencies import LOCAL_ANALYST_ID, get_current_user
 from app.models.activity_log import ActivityLog
+from app.models.enums import UserRole
 from app.models.user import User
 from app.schemas.activity_log import ActivityLogResponse, ActivityLogListResponse, ActivityLogCreate
 
@@ -33,8 +34,15 @@ def list_activity_logs(
 ):
     """
     Retrieve paginated audit log events with optional filters.
+    Analysts and standard users only see events belonging to their own account;
+    privileged ADMIN / SUPER_ADMIN / AUDITOR roles can inspect full audit history.
     """
     stmt = select(ActivityLog)
+    privileged_roles = {UserRole.ADMIN.value, UserRole.SUPER_ADMIN.value, UserRole.AUDITOR.value}
+    if current_user and current_user.id != LOCAL_ANALYST_ID and current_user.role not in privileged_roles:
+        stmt = stmt.where(
+            (ActivityLog.user_id == current_user.id) | (ActivityLog.user_email == current_user.email)
+        )
 
     if action:
         stmt = stmt.where(ActivityLog.action == action)

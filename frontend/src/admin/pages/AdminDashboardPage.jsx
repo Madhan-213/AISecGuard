@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { adminDashboardApi, adminErrorMessage } from '../api/adminClient';
 import { useAdminAuth } from '../context/AdminAuthContext';
+import { formatDateTime, formatTime } from '../../utils/dateTime';
 
 export default function AdminDashboardPage() {
   const navigate = useNavigate();
@@ -385,7 +386,7 @@ export default function AdminDashboardPage() {
                           {a.details || a.action}
                         </div>
                         <div style={{ color: 'var(--color-text-muted)', fontSize: '0.7rem' }}>
-                          {a.user_email || 'System'} • {new Date(a.created_at).toLocaleTimeString()}
+                          {a.user_email || 'System'} • {formatTime(a.created_at, { includeSeconds: true })}
                         </div>
                       </div>
                       <span className="badge" style={{ fontSize: '0.65rem', background: 'var(--color-btn-ghost-bg)', color: 'var(--color-text-muted)', flexShrink: 0 }}>
@@ -429,7 +430,7 @@ export default function AdminDashboardPage() {
                           {e.description}
                         </div>
                         <div style={{ color: 'var(--color-text-muted)', fontSize: '0.7rem', marginTop: '0.15rem' }}>
-                          {e.event_type} • {new Date(e.created_at).toLocaleString()}
+                          {e.event_type} • {formatDateTime(e.created_at, { includeSeconds: true })}
                         </div>
                       </div>
                       <span className={`badge badge-${(e.severity || 'info').toLowerCase()}`} style={{ fontSize: '0.65rem', flexShrink: 0 }}>

@@ -9,47 +9,108 @@ const API_BASE = import.meta.env.VITE_API_BASE_URL || '';
 
 export const apiClient = axios.create({
   baseURL: API_BASE,
+  timeout: 25000,
   headers: { 'Content-Type': 'application/json' },
 });
 
+function readStoredToken(key) {
+  return localStorage.getItem(key) || sessionStorage.getItem(key);
+}
+
+function storeTokens(accessToken, refreshToken, remember = true) {
+  const storage = remember ? localStorage : sessionStorage;
+  const other = remember ? sessionStorage : localStorage;
+  storage.setItem('access_token', accessToken);
+  if (refreshToken) storage.setItem('refresh_token', refreshToken);
+  other.removeItem('access_token');
+  other.removeItem('refresh_token');
+}
+
+function clearStoredTokens() {
+  localStorage.removeItem('access_token');
+  localStorage.removeItem('refresh_token');
+  sessionStorage.removeItem('access_token');
+  sessionStorage.removeItem('refresh_token');
+}
+
+function isNetworkOutage(error) {
+  if (!error) return false;
+  if (!error.response) return true;
+  return error.response.status === 502 || error.response.status === 503 || error.response.status === 504;
+}
+
 // --- Request interceptor: attach access token ---
 apiClient.interceptors.request.use((config) => {
-  const token = localStorage.getItem('access_token');
+  const token = readStoredToken('access_token');
   if (token) {
     config.headers['Authorization'] = `Bearer ${token}`;
   }
   return config;
 });
 
-// --- Response interceptor: handle 401 (token expired) ---
+// --- Response interceptor: handle network outages and 401 token expiry ---
 apiClient.interceptors.response.use(
-  (response) => response,
+  (response) => {
+    window.dispatchEvent(new CustomEvent('aisecguard:network-ok'));
+    return response;
+  },
   async (error) => {
-    const original = error.config;
-    if (error.response?.status === 401 && !original._retry) {
+    const original = error.config || {};
+
+    if (isNetworkOutage(error)) {
+      window.dispatchEvent(
+        new CustomEvent('aisecguard:network-error', {
+          detail: {
+            message:
+              error.code === 'ECONNABORTED'
+                ? 'Security server request timed out.'
+                : 'Cannot connect to the AISecGuard backend service.',
+            status: error.response?.status || 0,
+          },
+        })
+      );
+      return Promise.reject(error);
+    }
+
+    if (error.response?.status === 401 && !original._retry && !original._skipAuthRedirect) {
       original._retry = true;
-      const refreshToken = localStorage.getItem('refresh_token');
+      const refreshToken = readStoredToken('refresh_token');
       if (refreshToken) {
         try {
-          const res = await axios.post(`${API_BASE}/api/v1/auth/refresh`, {
-            refresh_token: refreshToken,
-          });
+          const res = await axios.post(
+            `${API_BASE}/api/v1/auth/refresh`,
+            { refresh_token: refreshToken },
+            { timeout: 15000 }
+          );
           const { access_token, refresh_token } = res.data;
-          localStorage.setItem('access_token', access_token);
-          localStorage.setItem('refresh_token', refresh_token);
+          const remember = Boolean(localStorage.getItem('refresh_token'));
+          storeTokens(access_token, refresh_token, remember);
           original.headers['Authorization'] = `Bearer ${access_token}`;
           return apiClient(original);
-        } catch {
-          // Refresh failed — clear tokens and redirect to login
-          localStorage.removeItem('access_token');
-          localStorage.removeItem('refresh_token');
-          window.location.href = '/login';
+        } catch (refreshErr) {
+          if (isNetworkOutage(refreshErr)) {
+            return Promise.reject(refreshErr);
+          }
         }
+      }
+
+      clearStoredTokens();
+      const path = window.location.pathname;
+      const publicPaths = ['/login', '/register', '/home', '/'];
+      if (!publicPaths.includes(path) && !path.startsWith('/admin')) {
+        window.location.href = '/login?session_expired=true';
       }
     }
     return Promise.reject(error);
   }
 );
+
+export const tokenStorage = {
+  read: readStoredToken,
+  store: storeTokens,
+  clear: clearStoredTokens,
+  isNetworkOutage,
+};
 
 // --- Auth helpers ---
 export const authApi = {
@@ -57,22 +118,25 @@ export const authApi = {
     apiClient.post('/api/v1/auth/register', { email, password, full_name, role }),
   login: (email, password) =>
     apiClient.post('/api/v1/auth/login', { email, password }),
-  me: () => apiClient.get('/api/v1/auth/me'),
+  me: () => apiClient.get('/api/v1/auth/me', { _skipAuthRedirect: true }),
 };
 
 // --- Artifacts ---
 export const artifactsApi = {
   list: (params) => apiClient.get('/api/v1/artifacts/', { params }),
   get: (id) => apiClient.get(`/api/v1/artifacts/${id}`),
-  upload: (formData) =>
+  upload: (formData, onUploadProgress) =>
     apiClient.post('/api/v1/artifacts/upload', formData, {
       headers: { 'Content-Type': 'multipart/form-data' },
+      timeout: 120000,
+      onUploadProgress,
     }),
   quarantine: (id, reason) =>
     apiClient.post(`/api/v1/artifacts/${id}/quarantine`, { reason }),
   release: (id, reason) =>
     apiClient.post(`/api/v1/artifacts/${id}/release`, { reason }),
   events: (id) => apiClient.get(`/api/v1/artifacts/${id}/events`),
+  downloadUrl: (id) => `${API_BASE}/api/v1/artifacts/${id}/download`,
   delete: (id) => apiClient.delete(`/api/v1/artifacts/${id}`),
 };
 
@@ -81,6 +145,7 @@ export const scansApi = {
   list: (params) => apiClient.get('/api/v1/scans/', { params }),
   get: (id) => apiClient.get(`/api/v1/scans/${id}`),
   create: (artifact_id) => apiClient.post('/api/v1/scans/', { artifact_id }),
+  cancel: (id) => apiClient.post(`/api/v1/scans/${id}/cancel`),
   delete: (id, deleteFile = true) =>
     apiClient.delete(`/api/v1/scans/${id}`, { params: { delete_file: deleteFile } }),
   scanModel: (formData) =>
@@ -97,12 +162,30 @@ export const scansApi = {
     }),
   reportUrl: (id, format = 'json') =>
     `${API_BASE}/api/v1/scans/${id}/report?format=${format}`,
+  statusStreamUrl: (id) => `${API_BASE}/api/v1/scans/${id}/status`,
 };
 
 // --- Findings ---
 export const findingsApi = {
   list: (params) => apiClient.get('/api/v1/findings/', { params }),
   get: (id) => apiClient.get(`/api/v1/findings/${id}`),
+};
+
+// --- Finding Investigation Workspace (Phase 1) ---
+export const investigationsApi = {
+  get: (findingId) => apiClient.get(`/api/v1/investigations/${findingId}`),
+  updateStatus: (findingId, payload) =>
+    apiClient.patch(`/api/v1/investigations/${findingId}/status`, payload),
+  listNotes: (findingId) => apiClient.get(`/api/v1/investigations/${findingId}/notes`),
+  addNote: (findingId, content) =>
+    apiClient.post(`/api/v1/investigations/${findingId}/notes`, { content }),
+  updateRemediation: (findingId, payload) =>
+    apiClient.patch(`/api/v1/investigations/${findingId}/remediation`, payload),
+  verify: (findingId, sync = true) =>
+    apiClient.post(`/api/v1/investigations/${findingId}/verify`, null, {
+      params: { sync },
+    }),
+  timeline: (findingId) => apiClient.get(`/api/v1/investigations/${findingId}/timeline`),
 };
 
 // --- Stats (dashboard aggregate) ---
@@ -118,11 +201,13 @@ export const supplyChainApi = {
   keys: () => apiClient.get('/api/v1/signing/keys'),
   rotateKey: () => apiClient.post('/api/v1/signing/rotate'),
   lineage: (artifactId) => apiClient.get(`/api/v1/artifacts/${artifactId}/lineage`),
+  globalGraph: (includeIsolated = false) =>
+    apiClient.get('/api/v1/lineage/graph', { params: { include_isolated: includeIsolated } }),
   link: (parent_id, child_id, relation, note) =>
     apiClient.post('/api/v1/lineage', { parent_id, child_id, relation, note: note || null }),
   unlink: (edgeId) => apiClient.delete(`/api/v1/lineage/${edgeId}`),
   compliance: (artifactId) => apiClient.get(`/api/v1/artifacts/${artifactId}/compliance`),
-  mlbom: (artifactId, spec_version = '1.5') =>
+  mlbom: (artifactId, spec_version = '1.6') =>
     apiClient.get(`/api/v1/artifacts/${artifactId}/mlbom`, { params: { spec_version } }),
   modelCard: (artifactId) =>
     apiClient.get(`/api/v1/artifacts/${artifactId}/model-card`, { responseType: 'text' }),
@@ -131,6 +216,13 @@ export const supplyChainApi = {
 
 /** Human-readable message from an API error. */
 export function apiErrorMessage(error, fallback = 'Request failed.') {
+  if (!error) return fallback;
+  if (error.code === 'ECONNABORTED') {
+    return 'Request timed out. The server may still be busy or unreachable.';
+  }
+  if (!error.response) {
+    return 'Unable to reach AISecGuard server. Please verify the backend is running.';
+  }
   const detail = error?.response?.data?.detail;
   if (typeof detail === 'string') return detail;
   if (Array.isArray(detail)) return detail.map((d) => d.msg).join('; ');

@@ -5,10 +5,12 @@ Verifies /api/v1/stats aggregate dashboard metrics.
 
 from fastapi.testclient import TestClient
 
+from tests.supply_chain_helpers import auth_headers
+
 
 def test_stats_empty_database(client: TestClient):
     """GET /api/v1/stats returns aggregate metrics with expected keys and zero counts."""
-    response = client.get("/api/v1/stats/")
+    response = client.get("/api/v1/stats/", headers=auth_headers(client))
     assert response.status_code == 200
     data = response.json()
 

@@ -7,7 +7,7 @@ import hashlib
 from pathlib import Path
 
 from app.models.artifact import Artifact
-from tests.supply_chain_helpers import SAFE_PICKLE, rule_ids, scan, upload
+from tests.supply_chain_helpers import SAFE_PICKLE, auth_headers, rule_ids, scan, upload
 
 
 def test_untouched_artifact_has_no_integrity_finding(client):
@@ -44,6 +44,7 @@ def test_invalid_expected_hash_is_rejected(client):
         "/api/v1/artifacts/upload",
         files={"file": ("bad.pkl", io.BytesIO(SAFE_PICKLE), "application/octet-stream")},
         data={"expected_sha256": "not-a-hash"},
+        headers=auth_headers(client),
     )
     assert resp.status_code == 400
 

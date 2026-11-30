@@ -17,7 +17,11 @@ from sqlalchemy import select
 
 from app.db.session import get_db
 from app.core.config import settings
-from app.core.dependencies import get_current_user, get_analyst_or_admin
+from app.core.dependencies import (
+    assert_resource_access,
+    get_analyst_or_admin,
+    get_current_user,
+)
 from app.models.artifact import Artifact
 from app.models.quarantine_event import QuarantineEvent
 from app.models.activity_log import ActivityLog
@@ -70,6 +74,7 @@ def quarantine_artifact(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Artifact not found: {artifact_id}",
         )
+    assert_resource_access(current_user, artifact.user_id, allow_auditor=False, action="quarantine")
 
     if artifact.status == ArtifactStatus.QUARANTINED.value:
         raise HTTPException(
@@ -160,6 +165,7 @@ def release_artifact(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Artifact not found: {artifact_id}",
         )
+    assert_resource_access(current_user, artifact.user_id, allow_auditor=False, action="release")
 
     if artifact.status != ArtifactStatus.QUARANTINED.value:
         raise HTTPException(
@@ -241,6 +247,7 @@ def list_quarantine_events(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Artifact not found: {artifact_id}",
         )
+    assert_resource_access(current_user, artifact.user_id, action="view quarantine events for")
 
     events = db.execute(
         select(QuarantineEvent)

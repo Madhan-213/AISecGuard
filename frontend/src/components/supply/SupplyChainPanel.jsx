@@ -9,10 +9,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-  AlertTriangle,
   BadgeCheck,
-  CheckCircle2,
-  Download,
   FileJson,
   FileText,
   GitBranch,
@@ -25,6 +22,8 @@ import {
 import { apiErrorMessage, scansApi, supplyChainApi } from '../../api/client';
 import LineageGraph from './LineageGraph';
 import { useToast } from '../../context/ToastContext';
+import { useAuth } from '../../context/AuthContext';
+import { formatDateTime } from '../../utils/dateTime';
 
 const TABS = [
   { id: 'signature', label: 'Signature', icon: BadgeCheck },
@@ -64,6 +63,8 @@ function Message({ kind, children }) {
 
 function SignatureTab({ artifact, scan, onChanged }) {
   const toast = useToast();
+  const { user } = useAuth();
+  const canApprove = user?.role !== 'AUDITOR';
   const [state, setState] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -130,24 +131,30 @@ function SignatureTab({ artifact, scan, onChanged }) {
       {sig && (
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '0.75rem 1.25rem', marginBottom: '1.25rem', fontSize: '0.83rem' }}>
           <div><div style={label}>Signed by</div><div style={{ color: 'var(--color-text)' }}>{sig.signed_by}</div></div>
-          <div><div style={label}>Signed at</div><div style={{ color: 'var(--color-text)' }}>{new Date(sig.signed_at).toLocaleString()}</div></div>
+          <div><div style={label}>Signed at</div><div style={{ color: 'var(--color-text)' }}>{formatDateTime(sig.signed_at)}</div></div>
           <div><div style={label}>Key ID</div><div className="font-mono" style={{ color: 'var(--color-primary)' }}>{sig.key_id}</div></div>
           <div><div style={label}>Algorithm</div><div style={{ color: 'var(--color-text)' }}>{sig.algorithm}</div></div>
         </div>
       )}
 
       <div>
-        <button
-          type="button"
-          className="btn btn-primary"
-          onClick={sign}
-          disabled={busy || state.valid || risky}
-          title={risky ? 'High/critical risk artifacts cannot be signed' : state.valid ? 'Already signed' : 'Approve and sign'}
-        >
-          <BadgeCheck size={16} />
-          <span>{busy ? 'Signing…' : state.signed ? 'Re-sign (update)' : 'Approve and sign'}</span>
-        </button>
-        {risky && (
+        {canApprove ? (
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={sign}
+            disabled={busy || state.valid || risky}
+            title={risky ? 'High/critical risk artifacts cannot be signed' : state.valid ? 'Already signed' : 'Approve and sign'}
+          >
+            <BadgeCheck size={16} />
+            <span>{busy ? 'Signing…' : state.signed ? 'Re-sign (update)' : 'Approve and sign'}</span>
+          </button>
+        ) : (
+          <p style={muted}>
+            Auditor accounts have read-only access to artifact signatures.
+          </p>
+        )}
+        {risky && canApprove && (
           <p style={{ ...muted, color: '#f87171', marginTop: '0.5rem' }}>
             Artifacts rated HIGH or CRITICAL cannot be signed. Resolve findings first.
           </p>
@@ -159,6 +166,8 @@ function SignatureTab({ artifact, scan, onChanged }) {
 
 function LineageTab({ artifact }) {
   const navigate = useNavigate();
+  const { user } = useAuth();
+  const canRescan = user?.role !== 'AUDITOR';
   const [graph, setGraph] = useState(null);
   const [rescanning, setRescanning] = useState(false);
   const [message, setMessage] = useState(null);
@@ -192,10 +201,12 @@ function LineageTab({ artifact }) {
           <GitBranch size={15} />
           <span>Add or remove links</span>
         </button>
-        <button type="button" className="btn btn-ghost" onClick={rescan} disabled={rescanning}>
-          <RefreshCw size={15} />
-          <span>{rescanning ? 'Re-scanning…' : 'Re-scan with lineage checks'}</span>
-        </button>
+        {canRescan && (
+          <button type="button" className="btn btn-ghost" onClick={rescan} disabled={rescanning}>
+            <RefreshCw size={15} />
+            <span>{rescanning ? 'Re-scanning…' : 'Re-scan with lineage checks'}</span>
+          </button>
+        )}
       </div>
     </div>
   );
@@ -336,7 +347,7 @@ function DocumentsTab({ artifact }) {
     supplyChainApi.modelCard(artifact.id).then((r) => setCard(r.data)).catch((e) => setError(apiErrorMessage(e)));
   }, [artifact.id]);
 
-  const getBom = async (specVersion = '1.5') => {
+  const getBom = async (specVersion = '1.6') => {
     setDownloading(true);
     try {
       const res = await supplyChainApi.mlbom(artifact.id, specVersion);
@@ -355,13 +366,13 @@ function DocumentsTab({ artifact }) {
     <div>
       {error && <Message kind="error">{error}</Message>}
       <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap', marginBottom: '1.25rem' }}>
-        <button type="button" className="btn btn-primary" onClick={() => getBom('1.5')} disabled={downloading}>
+        <button type="button" className="btn btn-primary" onClick={() => getBom('1.6')} disabled={downloading}>
           <FileJson size={15} />
-          <span>ML-BOM (CycloneDX 1.5 JSON)</span>
+          <span>ML-BOM (CycloneDX 1.6 JSON)</span>
         </button>
-        <button type="button" className="btn btn-ghost" onClick={() => getBom('1.6')} disabled={downloading}>
+        <button type="button" className="btn btn-ghost" onClick={() => getBom('1.5')} disabled={downloading}>
           <FileJson size={15} />
-          <span>CycloneDX 1.6 JSON</span>
+          <span>CycloneDX 1.5 JSON</span>
         </button>
         <button
           type="button"
@@ -407,7 +418,7 @@ export default function SupplyChainPanel({ artifact, scan, onChanged }) {
         <div>
           <h2 style={{ fontSize: '1.1rem', fontWeight: 700, color: 'var(--color-text)' }}>Supply chain & Governance</h2>
           <p style={{ fontSize: '0.78rem', color: 'var(--color-text-muted)', marginTop: '0.125rem' }}>
-            Approval signatures, EU AI Act scorecard, lineage graph, and standardized CycloneDX 1.5 ML-BOM documentation
+            Approval signatures, EU AI Act scorecard, lineage graph, and standardized CycloneDX 1.6 / 1.5 ML-BOM documentation
           </p>
         </div>
         <div role="tablist" style={{ display: 'flex', gap: '0.25rem', flexWrap: 'wrap' }}>

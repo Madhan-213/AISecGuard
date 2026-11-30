@@ -39,6 +39,8 @@ from app.models.login_history import LoginHistory
 from app.models.security_event import SecurityEvent
 from app.models.system_setting import SystemSetting
 from app.models.backup_record import BackupRecord
+from app.utils.csv_safe import sanitize_csv_cell
+from app.utils.datetime_utils import utc_isoformat
 from app.utils.hashing import compute_sha256_file
 
 router = APIRouter()
@@ -184,7 +186,7 @@ def get_admin_dashboard(
                 "action": a.action,
                 "entity_type": a.entity_type,
                 "details": a.details,
-                "created_at": a.created_at.isoformat(),
+                "created_at": utc_isoformat(a.created_at),
             }
             for a in recent_activities
         ],
@@ -195,7 +197,7 @@ def get_admin_dashboard(
                 "severity": e.severity,
                 "actor_email": e.actor_email,
                 "description": e.description,
-                "created_at": e.created_at.isoformat(),
+                "created_at": utc_isoformat(e.created_at),
             }
             for e in recent_events
         ],
@@ -258,10 +260,10 @@ def list_users(
             "role": u.role,
             "is_admin": u.is_admin,
             "is_active": u.is_active,
-            "created_at": u.created_at.isoformat() if u.created_at else None,
+            "created_at": utc_isoformat(u.created_at),
             "upload_count": upload_count,
             "scan_count": scan_count,
-            "last_login": last_login.isoformat() if last_login else None,
+            "last_login": utc_isoformat(last_login),
         })
 
     return {"total": total, "users": user_list}
@@ -294,7 +296,7 @@ def get_user_detail(
             "role": target_user.role,
             "is_admin": target_user.is_admin,
             "is_active": target_user.is_active,
-            "created_at": target_user.created_at.isoformat() if target_user.created_at else None,
+            "created_at": utc_isoformat(target_user.created_at),
         },
         "recent_activities": [
             {
@@ -302,7 +304,7 @@ def get_user_detail(
                 "action": a.action,
                 "entity_type": a.entity_type,
                 "details": a.details,
-                "created_at": a.created_at.isoformat(),
+                "created_at": utc_isoformat(a.created_at),
             }
             for a in activities
         ],
@@ -312,7 +314,7 @@ def get_user_detail(
                 "status": l.status,
                 "ip_address": l.ip_address,
                 "user_agent": l.user_agent,
-                "login_time": l.login_time.isoformat(),
+                "login_time": utc_isoformat(l.login_time),
             }
             for l in logins
         ],
@@ -511,7 +513,7 @@ def export_audit_log(
         data = [
             {
                 "id": l.id,
-                "timestamp": l.created_at.isoformat(),
+                "timestamp": utc_isoformat(l.created_at),
                 "user_email": l.user_email or "System",
                 "action": l.action,
                 "entity_type": l.entity_type,
@@ -531,14 +533,17 @@ def export_audit_log(
 
     for l in logs:
         writer.writerow([
-            l.id,
-            l.created_at.isoformat() if l.created_at else "",
-            l.user_email or "System",
-            l.action,
-            l.entity_type,
-            l.entity_id or "",
-            l.details or "",
-            l.ip_address or "",
+            sanitize_csv_cell(v)
+            for v in (
+                l.id,
+                utc_isoformat(l.created_at) or "",
+                l.user_email or "System",
+                l.action,
+                l.entity_type,
+                l.entity_id or "",
+                l.details or "",
+                l.ip_address or "",
+            )
         ])
 
     filename = f"aisecguard_audit_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}.csv"
@@ -589,8 +594,8 @@ def list_login_history(
                 "user_agent": r.user_agent,
                 "status": r.status,
                 "failure_reason": r.failure_reason,
-                "login_time": r.login_time.isoformat() if r.login_time else None,
-                "logout_time": r.logout_time.isoformat() if r.logout_time else None,
+                "login_time": utc_isoformat(r.login_time),
+                "logout_time": utc_isoformat(r.logout_time),
             }
             for r in records
         ],
@@ -635,7 +640,7 @@ def list_security_events(
                 "actor_email": e.actor_email,
                 "description": e.description,
                 "metadata_json": e.metadata_json,
-                "created_at": e.created_at.isoformat() if e.created_at else None,
+                "created_at": utc_isoformat(e.created_at),
             }
             for e in events
         ],
@@ -686,7 +691,7 @@ def list_system_settings(
                 "value": s.value,
                 "value_type": s.value_type,
                 "description": s.description,
-                "updated_at": s.updated_at.isoformat() if s.updated_at else None,
+                "updated_at": utc_isoformat(s.updated_at),
                 "updated_by": s.updated_by,
             }
             for s in settings_list
@@ -837,7 +842,7 @@ def list_backups(
                 "backup_type": b.backup_type,
                 "status": b.status,
                 "sha256": b.sha256,
-                "created_at": b.created_at.isoformat() if b.created_at else None,
+                "created_at": utc_isoformat(b.created_at),
                 "created_by": b.created_by,
             }
             for b in records
@@ -927,14 +932,40 @@ def restore_backup(
     if record.sha256 and curr_hash != record.sha256:
         raise HTTPException(status_code=400, detail="Backup file integrity check failed! SHA-256 does not match recorded baseline.")
 
-    db.add(ActivityLog(
-        user_id=super_admin.id,
-        user_email=super_admin.email,
-        action="BACKUP_RESTORE_VERIFIED",
-        entity_type="BACKUP",
-        entity_id=record.id,
-        details=f"Verified backup snapshot '{record.filename}' integrity for restoration.",
-    ))
-    db.commit()
+    if backup_path.suffix.lower() != ".db":
+        raise HTTPException(
+            status_code=400,
+            detail="Only SQLite (.db) snapshot files support live binary restoration.",
+        )
 
-    return {"message": f"Backup snapshot '{record.filename}' verified and ready for restoration."}
+    if not settings.DATABASE_URL.startswith("sqlite:///") or ":memory:" in settings.DATABASE_URL:
+        raise HTTPException(
+            status_code=400,
+            detail="Live restore is only supported when running against a file-backed SQLite database.",
+        )
+
+    db_rel = settings.DATABASE_URL.replace("sqlite:///", "", 1)
+    target_db = Path(db_rel)
+    if not target_db.exists() and (Path("backend") / db_rel).exists():
+        target_db = Path("backend") / db_rel
+
+    if target_db.exists():
+        safety_path = target_db.with_suffix(".pre_restore.db")
+        shutil.copyfile(str(target_db), str(safety_path))
+
+    db.close()
+    engine.dispose()
+    shutil.copyfile(str(backup_path), str(target_db))
+
+    with Session(bind=engine) as restore_db:
+        restore_db.add(ActivityLog(
+            user_id=super_admin.id,
+            user_email=super_admin.email,
+            action="BACKUP_RESTORED",
+            entity_type="BACKUP",
+            entity_id=record.id,
+            details=f"Restored database from verified backup snapshot '{record.filename}'.",
+        ))
+        restore_db.commit()
+
+    return {"message": f"Database restored successfully from snapshot '{record.filename}'."}

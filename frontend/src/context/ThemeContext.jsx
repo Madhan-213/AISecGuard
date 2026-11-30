@@ -1,8 +1,8 @@
 /**
- * AISecGuard — Theme Context
- * Manages global Light/Dark theme across the entire application.
- * Persists user preference to localStorage and updates `data-theme` on document.documentElement.
- */
+* AISecGuard — Theme Context
+* Manages global Light/Dark theme across the entire application.
+* Persists user preference to localStorage and updates `data-theme` on document.documentElement.
+*/
 
 import { createContext, useContext, useState, useEffect, useCallback } from 'react';
 
@@ -21,8 +21,8 @@ function getInitialTheme() {
 
 export const ThemeContext = createContext({
   theme: 'light',
-  toggleTheme: () => {},
-  setTheme: () => {},
+  toggleTheme: () => { },
+  setTheme: () => { },
   isDark: false,
 });
 

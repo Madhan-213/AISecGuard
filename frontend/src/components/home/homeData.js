@@ -4,7 +4,7 @@
  * app/services/risk_engine.py (weights, thresholds) and app/scanners/* (rule IDs).
  */
 
-import { Cpu, Database, Package } from 'lucide-react';
+import { Cpu, Database, Hash, Package } from 'lucide-react';
 
 export const MAX_UPLOAD_MB = 100;
 
@@ -36,10 +36,10 @@ export const SCANNERS = [
     id: 'model',
     icon: Cpu,
     tone: 'teal',
-    title: 'AI Model Scanner',
+    title: 'Model Scanner',
     badge: 'Static bytes',
     summary:
-      'Walks pickle opcodes and file headers without ever loading the model, so a booby-trapped checkpoint cannot run.',
+      'Analyzes supported AI model artifacts for potentially unsafe serialization patterns and suspicious model-related indicators.',
     formats: ['.pkl', '.joblib', '.pt', '.pth', '.h5', '.onnx', '.safetensors', '.bin'],
     rules: [
       ['MODEL-001', 'Pickle-based serialization'],
@@ -56,7 +56,7 @@ export const SCANNERS = [
     title: 'Dataset Scanner',
     badge: 'Statistical',
     summary:
-      'Profiles training data for the fingerprints of poisoning: duplicated rows, extreme outliers, skewed labels and broken files.',
+      'Inspects supported datasets for suspicious characteristics and potential data-related security issues.',
     formats: ['.csv', '.json', '.jsonl', '.parquet'],
     rules: [
       ['DATA-001', 'Empty dataset file'],
@@ -73,7 +73,7 @@ export const SCANNERS = [
     title: 'Dependency Scanner',
     badge: 'Lexical',
     summary:
-      'Reads requirements.txt and pyproject.toml as text. Nothing is installed or imported; no network calls are made.',
+      'Checks dependency manifests for package-related risks and known vulnerability indicators.',
     formats: ['requirements.txt', 'pyproject.toml'],
     rules: [
       ['DEP-001', 'Empty dependency file'],
@@ -83,9 +83,24 @@ export const SCANNERS = [
       ['DEP-002', 'File could not be parsed'],
     ],
   },
+  {
+    id: 'integrity',
+    icon: Hash,
+    tone: 'teal',
+    title: 'Integrity Verification',
+    badge: 'SHA-256',
+    summary:
+      'Uses SHA-256 hashing to support file integrity verification and identify changes when a trusted reference hash is available.',
+    formats: ['SHA-256', 'Reference Hash'],
+    rules: [
+      ['PROV-001', 'Stored file integrity verification'],
+      ['PROV-002', 'Expected reference hash mismatch'],
+      ['PROV-003', 'Hash change across artifact uploads'],
+    ],
+  },
 ];
 
-export const FORMAT_COUNT = SCANNERS.reduce((n, s) => n + s.formats.length, 0);
+export const FORMAT_COUNT = SCANNERS.filter((s) => s.id !== 'integrity').reduce((n, s) => n + s.formats.length, 0);
 export const RULE_COUNT = 30; // MODEL-001..011 (+006b, 010b), DATA-001..011, DEP-001..006
 
 /** Scenarios replayed by the hero console. Findings are what the scanners emit for such files. */
@@ -134,67 +149,64 @@ export const CONSOLE_SCENARIOS = [
 export const PIPELINE = [
   {
     key: 'upload',
-    title: 'Upload & validate',
+    title: 'Upload Artifact',
     short: 'Upload',
-    detail: `The file's extension decides its artifact type (model, dataset or dependency). Files over ${MAX_UPLOAD_MB} MB are rejected before they are stored.`,
+    detail: 'Upload a supported model, dataset or dependency file.',
     code: 'POST /api/v1/artifacts/upload',
   },
   {
-    key: 'fingerprint',
-    title: 'Fingerprint & provenance',
-    short: 'Fingerprint',
-    detail: 'A SHA-256 hash is computed in chunks and checked against any recorded baseline, so a swapped or tampered file stands out.',
-    code: 'run_provenance_check(path)',
+    key: 'validate',
+    title: 'Validate File',
+    short: 'Validate',
+    detail: 'Check the file type and basic upload requirements.',
+    code: `validate_upload(extension, max_mb=${MAX_UPLOAD_MB})`,
   },
   {
-    key: 'route',
-    title: 'Route to scanner',
-    short: 'Route',
-    detail: 'The scanner registry looks up the one scanner for the artifact type. Every scanner returns the same Finding shape.',
-    code: "run_scanner('DATASET', path)",
-  },
-  {
-    key: 'analyse',
-    title: 'Static analysis',
-    short: 'Analyse',
-    detail: 'Bytes, opcodes, statistics or package names are inspected. Uploaded code is never deserialized, imported or executed.',
+    key: 'scan',
+    title: 'Security Scanning',
+    short: 'Scan',
+    detail: 'Run the relevant scanner and configured security checks.',
     code: 'scanner.scan(path) -> list[Finding]',
   },
   {
-    key: 'score',
-    title: 'Risk scoring',
-    short: 'Score',
-    detail: 'Each finding adds weighted points (CRITICAL 10, HIGH 6, MEDIUM 3, LOW 1) and the total maps to a risk level.',
+    key: 'assess',
+    title: 'Risk Assessment',
+    short: 'Assess',
+    detail: 'Assign severity levels to identified findings and calculate a risk score.',
     code: 'calculate_risk(findings)',
   },
   {
-    key: 'act',
-    title: 'Report & quarantine',
-    short: 'Act',
-    detail: 'Findings are saved with evidence and a fix. Export a JSON or PDF report, or quarantine the artifact so it cannot ship.',
+    key: 'review',
+    title: 'Review Results',
+    short: 'Review',
+    detail: 'Explore findings, recommendations, artifact relationships and reports.',
     code: 'GET /api/v1/scans/{id}/report',
   },
 ];
 
 export const FAQ = [
   {
-    q: 'Does AISecGuard load or run my model?',
-    a: 'No. Pickle files are read with an opcode walker (pickletools.genops) and other formats by their headers. Nothing is unpickled, imported, installed or executed.',
+    q: 'What is AISecGuard?',
+    a: 'AISecGuard is an AI supply-chain security platform designed to analyze AI models, datasets and software dependencies for potential security risks.',
   },
   {
-    q: 'Which files can I upload?',
-    a: `Models: .pkl, .joblib, .pt, .pth, .h5, .onnx, .safetensors, .bin. Datasets: .csv, .json, .jsonl, .parquet. Dependencies: requirements.txt and pyproject.toml. Up to ${MAX_UPLOAD_MB} MB per file.`,
+    q: 'How does AISecGuard scan uploaded files?',
+    a: 'The backend uses specialized Python-based security scanners and predefined checks to inspect supported artifacts and generate security findings.',
   },
   {
-    q: 'How is the risk level calculated?',
-    a: 'Findings add CRITICAL 10, HIGH 6, MEDIUM 3 and LOW 1 points. 0–4 is LOW, 5–14 MEDIUM, 15–29 HIGH and 30+ CRITICAL. One CRITICAL finding makes the scan at least HIGH; two make it CRITICAL.',
+    q: 'Does AISecGuard execute uploaded model files?',
+    a: 'The platform is designed around static inspection. Uploaded artifacts should not be executed during security analysis.',
   },
   {
-    q: 'Does a clean scan mean the file is safe?',
-    a: 'No. Static analysis finds known risk indicators, not every possible attack. Treat a clean result as "nothing known was found" and keep reviewing artifacts from untrusted sources.',
+    q: 'How is the risk score calculated?',
+    a: 'The risk engine assigns severity weights to findings: Informational 0, Low 1, Medium 3, High 6 and Critical 10. The resulting score is categorized into Low, Medium, High or Critical risk.',
   },
   {
-    q: 'What does quarantine do?',
-    a: 'It marks the artifact as quarantined and records who did it and why in an audit log, so it is clearly blocked from use until an analyst releases it.',
+    q: 'Does a low-risk score guarantee that a file is safe?',
+    a: 'No. The score represents the findings identified by the implemented checks. It does not guarantee that an artifact is completely free from vulnerabilities or attacks.',
+  },
+  {
+    q: 'Can users generate security reports?',
+    a: 'Yes. The platform supports security report generation so users can review scan findings and recommendations.',
   },
 ];

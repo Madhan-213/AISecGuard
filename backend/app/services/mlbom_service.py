@@ -181,7 +181,7 @@ def _component(db: Session, artifact: Artifact, extra_props: dict | None = None)
         "properties": [{"name": k, "value": v} for k, v in props.items()],
     }
 
-    # CycloneDX 1.5 Model Card for Machine Learning Models
+    # CycloneDX ML-BOM Model Card for Machine Learning Models
     if artifact.artifact_type == ArtifactType.MODEL.value:
         component["modelCard"] = _build_model_card(artifact, scan, signature, provenance)
 
@@ -223,10 +223,10 @@ def _packages(artifact: Artifact) -> tuple[list[dict], list[dict]]:
     return components, vulnerabilities
 
 
-def build_mlbom(db: Session, artifact: Artifact, spec_version: str = "1.5") -> dict:
+def build_mlbom(db: Session, artifact: Artifact, spec_version: str = "1.6") -> dict:
     """
     Construct official CycloneDX ML-BOM document.
-    Supports specVersion 1.5 (official ML-BOM standard) and 1.6.
+    Supports specVersion 1.6 (default) and 1.5.
     """
     components: list[dict] = []
     vulnerabilities: list[dict] = []

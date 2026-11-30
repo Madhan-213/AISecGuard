@@ -8,7 +8,7 @@ import pytest
 from app.core.config import settings
 from app.models.quarantine_event import QuarantineEvent
 from app.services import signing_service
-from tests.supply_chain_helpers import SAFE_CSV, SAFE_PICKLE, auth_headers, scan, upload
+from tests.supply_chain_helpers import SAFE_CSV, SAFE_PICKLE, _resolve_headers, auth_headers, scan, upload
 
 
 @pytest.fixture(autouse=True)
@@ -20,7 +20,7 @@ def isolated_key(tmp_path, monkeypatch):
 
 
 def _controls(client, artifact_id):
-    resp = client.get(f"/api/v1/artifacts/{artifact_id}/compliance")
+    resp = client.get(f"/api/v1/artifacts/{artifact_id}/compliance", headers=_resolve_headers(client, None))
     assert resp.status_code == 200, resp.text
     return resp.json()
 
@@ -72,7 +72,7 @@ def test_human_oversight_met_after_signature(client):
 def test_model_card_markdown(client):
     art = upload(client, "card_model.pkl", SAFE_PICKLE, source_url="https://example.org/models/card_model.pkl")
     scan(client, art["id"])
-    resp = client.get(f"/api/v1/artifacts/{art['id']}/model-card")
+    resp = client.get(f"/api/v1/artifacts/{art['id']}/model-card", headers=_resolve_headers(client, None))
     assert resp.status_code == 200
     assert resp.headers["content-type"].startswith("text/markdown")
     text = resp.text
@@ -101,7 +101,7 @@ def test_audit_log_is_hash_chained_and_verifiable(client, db):
     client.post(f"/api/v1/artifacts/{art['id']}/quarantine", json={"reason": "review"}, headers=headers)
     client.post(f"/api/v1/artifacts/{art['id']}/release", json={"reason": "cleared"}, headers=headers)
 
-    result = client.get("/api/v1/audit/verify").json()
+    result = client.get("/api/v1/audit/verify", headers=headers).json()
     assert result["valid"] is True
     assert result["checked"] == 2
 
@@ -109,6 +109,6 @@ def test_audit_log_is_hash_chained_and_verifiable(client, db):
     event.reason = "edited after the fact"
     db.commit()
 
-    broken = client.get("/api/v1/audit/verify").json()
+    broken = client.get("/api/v1/audit/verify", headers=headers).json()
     assert broken["valid"] is False
     assert broken["broken_at"] == event.id

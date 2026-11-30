@@ -7,7 +7,7 @@ Week 8: signing, ML-BOM, lineage, compliance and audit endpoints added.
 
 from fastapi import APIRouter
 from app.api.v1.endpoints import (
-    activity_logs, admin, api_keys, artifacts, auth, findings, notifications, policies, quarantine, reports, scans, stats, supply_chain, system,
+    activity_logs, admin, api_keys, artifacts, auth, findings, investigations, notifications, policies, quarantine, reports, scans, stats, supply_chain, system,
 )
 
 api_router = APIRouter()
@@ -60,6 +60,13 @@ api_router.include_router(
     findings.router,
     prefix="/api/v1/findings",
     tags=["Findings"],
+)
+
+# --- Investigations (Phase 1 Finding Investigation Workspace) ---
+api_router.include_router(
+    investigations.router,
+    prefix="/api/v1/investigations",
+    tags=["Investigations"],
 )
 
 # --- Stats (dashboard aggregate metrics) ---

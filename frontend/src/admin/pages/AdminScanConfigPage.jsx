@@ -3,18 +3,33 @@
  * Configuration of Model Scanner, Dataset Scanner, Dependency Scanner, and Signing Keyring.
  */
 
+import { useEffect, useState } from 'react';
 import {
   Cpu,
   Database,
   FileCode,
-  ShieldCheck,
-  CheckCircle2,
-  Clock,
-  Terminal,
-  Layers,
 } from 'lucide-react';
+import { adminApiClient } from '../api/adminClient';
 
 export default function AdminScanConfigPage() {
+  const [sysInfo, setSysInfo] = useState(null);
+
+  useEffect(() => {
+    adminApiClient.get('/api/v1/system/info')
+      .then((res) => setSysInfo(res.data))
+      .catch(() => {});
+  }, []);
+
+  const scannerExts = (type) => {
+    const found = sysInfo?.scanners?.find((s) => s.artifact_type === type);
+    return found?.extensions?.join(', ');
+  };
+
+  const maxUploadMb = sysInfo?.max_upload_mb ?? 100;
+  const modelExts = scannerExts('MODEL') || '.pkl, .pickle, .joblib, .pt, .pth, .h5, .onnx, .safetensors, .bin, .zip';
+  const datasetExts = scannerExts('DATASET') || '.csv, .json, .parquet, .jsonl';
+  const depExts = scannerExts('DEPENDENCY') || '.txt, .toml';
+
   return (
     <div className="page-container animate-fade-in" style={{ padding: '1.5rem', maxWidth: 1200, margin: '0 auto' }}>
       {/* Header */}
@@ -56,15 +71,15 @@ export default function AdminScanConfigPage() {
             </div>
             <div style={{ display: 'flex', justifyContent: 'space-between' }}>
               <span style={{ color: 'var(--color-text-muted)' }}>Max File Size:</span>
-              <strong style={{ color: 'var(--color-text)' }}>100 MB</strong>
+              <strong style={{ color: 'var(--color-text)' }}>{maxUploadMb} MB</strong>
             </div>
             <div style={{ display: 'flex', justifyContent: 'space-between' }}>
               <span style={{ color: 'var(--color-text-muted)' }}>Dangerous Opcodes:</span>
-              <strong style={{ color: '#ef4444' }}>GLOBAL, REDUCE, BUILD</strong>
+              <strong style={{ color: '#ef4444' }}>GLOBAL, STACK_GLOBAL, REDUCE</strong>
             </div>
-            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', gap: '0.75rem' }}>
               <span style={{ color: 'var(--color-text-muted)' }}>Formats Supported:</span>
-              <strong style={{ color: 'var(--color-text)' }}>.pt, .pth, .pkl, .bin, .onnx</strong>
+              <strong style={{ color: 'var(--color-text)', textAlign: 'right' }}>{modelExts}</strong>
             </div>
           </div>
         </div>
@@ -94,9 +109,9 @@ export default function AdminScanConfigPage() {
               <span style={{ color: 'var(--color-text-muted)' }}>Payload Detection:</span>
               <strong style={{ color: 'var(--color-text)' }}>XSS, Base64, SQLi, Prompt Inj</strong>
             </div>
-            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', gap: '0.75rem' }}>
               <span style={{ color: 'var(--color-text-muted)' }}>Formats Supported:</span>
-              <strong style={{ color: 'var(--color-text)' }}>.csv, .json, .tsv, .parquet</strong>
+              <strong style={{ color: 'var(--color-text)', textAlign: 'right' }}>{datasetExts}</strong>
             </div>
           </div>
         </div>
@@ -114,13 +129,15 @@ export default function AdminScanConfigPage() {
           </div>
 
           <p style={{ fontSize: '0.78rem', color: 'var(--color-text-muted)', lineHeight: 1.5, marginBottom: '1.25rem' }}>
-            Parses requirements.txt, pyproject.toml, and Pipfile. Correlates packages against CVE vulnerability databases.
+            Parses {depExts} (requirements.txt, pyproject.toml). Correlates packages against local and OSV CVE vulnerability databases.
           </p>
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem', fontSize: '0.75rem', background: 'var(--color-table-header-bg)', padding: '0.85rem', borderRadius: 10, border: '1px solid var(--color-border)' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between' }}>
               <span style={{ color: 'var(--color-text-muted)' }}>CVE Database:</span>
-              <strong style={{ color: 'var(--color-text)' }}>Local & OSV Advisory Feed</strong>
+              <strong style={{ color: 'var(--color-text)' }}>
+                {sysInfo?.integrations?.osv?.enabled ? 'Local + OSV.dev Live Feed' : 'Local Bundled CVE DB'}
+              </strong>
             </div>
             <div style={{ display: 'flex', justifyContent: 'space-between' }}>
               <span style={{ color: 'var(--color-text-muted)' }}>Unpinned Warning:</span>

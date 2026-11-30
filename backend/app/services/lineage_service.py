@@ -16,13 +16,27 @@ from __future__ import annotations
 from collections import deque
 from pathlib import Path
 
-from sqlalchemy.orm import Session
+from sqlalchemy import select
+from sqlalchemy.orm import Session, joinedload
 
+from app.core.dependencies import LOCAL_ANALYST_ID
 from app.models.artifact import Artifact
-from app.models.enums import ArtifactStatus, ArtifactType, FindingSeverity, FindingType, RiskLevel
+from app.models.enums import (
+    ArtifactStatus,
+    ArtifactType,
+    FindingSeverity,
+    FindingType,
+    InvestigationStatus,
+    RiskLevel,
+    UserRole,
+)
+from app.models.finding import Finding
 from app.models.lineage import LineageEdge, LineageRelation
-from app.scanners.base import Finding
-from app.services.queries import latest_completed_scan, latest_signature, plain
+from app.models.user import User
+from app.utils.datetime_utils import utc_isoformat
+from app.scanners.base import Finding as ScannerFinding
+from app.services import signing_service
+from app.services.queries import baseline_provenance, latest_completed_scan, plain
 
 # relation → (parent type, child type)
 ALLOWED_RELATIONS: dict[LineageRelation, tuple[ArtifactType, ArtifactType]] = {
@@ -83,16 +97,104 @@ def validate_link(db: Session, parent: Artifact, child: Artifact, relation: Line
         raise LineageError("This link would create a cycle: the parent is already downstream of the child.")
 
 
+_RESOLVED_INV_STATES = {
+    InvestigationStatus.RESOLVED.value,
+    InvestigationStatus.FALSE_POSITIVE.value,
+}
+_INTEGRITY_FAIL_RULES = {"PROV-002", "PROV-003"}
+
+
 def _node(db: Session, artifact: Artifact) -> dict:
     scan = latest_completed_scan(db, artifact.id)
+    prov = baseline_provenance(db, artifact.id)
+    sig_info = signing_service.verify_artifact(db, artifact)
+    signed_valid = bool(sig_info.get("signed") and sig_info.get("valid"))
+    sig_record = sig_info.get("signature")
+
+    findings_payload: list[dict] = []
+    integrity_finding_failed = False
+    if scan:
+        scan_findings = db.execute(
+            select(Finding)
+            .options(joinedload(Finding.investigation))
+            .where(Finding.scan_id == scan.id)
+        ).scalars().all()
+        for f in scan_findings:
+            inv_status = f.investigation_status
+            findings_payload.append({
+                "id": f.id,
+                "rule_id": f.rule_id,
+                "severity": plain(f.severity),
+                "finding_type": plain(f.finding_type),
+                "title": f.title,
+                "investigation_status": inv_status,
+            })
+            if (f.rule_id or "") in _INTEGRITY_FAIL_RULES or (
+                plain(f.finding_type) == FindingType.INTEGRITY_VIOLATION.value
+                and "mismatch" in (f.title or "").lower()
+            ):
+                integrity_finding_failed = True
+
+    expected_sha256 = prov.expected_sha256 if prov else None
+    expected_matches = (
+        expected_sha256.lower() == artifact.sha256.lower()
+        if (expected_sha256 and artifact.sha256)
+        else None
+    )
+    signature_invalid = bool(sig_info.get("signed") and not sig_info.get("valid"))
+    integrity_failed = bool(
+        integrity_finding_failed or (expected_matches is False) or signature_invalid
+    )
+    has_provenance = prov is not None
+    missing_provenance = (prov is None) or (
+        not (prov.source_url and prov.source_url.strip()) and not expected_sha256
+    )
+
+    if integrity_failed:
+        integrity_status = "FAILED"
+    elif signed_valid or expected_matches is True:
+        integrity_status = "VERIFIED"
+    elif missing_provenance:
+        integrity_status = "MISSING_PROVENANCE"
+    else:
+        integrity_status = "RECORDED"
+
+    unresolved_count = sum(
+        1 for f in findings_payload if f["investigation_status"] not in _RESOLVED_INV_STATES
+    )
+    crit_high_count = sum(
+        1 for f in findings_payload if f["severity"] in _RISKY_LEVELS
+    )
+
     return {
         "id": artifact.id,
         "name": artifact.original_filename,
-        "artifact_type": artifact.artifact_type,
-        "status": artifact.status,
+        "artifact_type": plain(artifact.artifact_type),
+        "status": plain(artifact.status),
         "sha256": artifact.sha256,
-        "risk_level": scan.risk_level if scan else None,
-        "signed": latest_signature(db, artifact.id) is not None,
+        "file_size": artifact.file_size,
+        "file_extension": artifact.file_extension,
+        "uploaded_at": utc_isoformat(artifact.uploaded_at),
+        "risk_level": plain(scan.risk_level) if scan else None,
+        "risk_score": scan.risk_score if scan else None,
+        "latest_scan_id": scan.id if scan else None,
+        "scan_status": plain(scan.status) if scan else None,
+        "last_scanned_at": utc_isoformat(scan.completed_at) if scan else None,
+        "signed": signed_valid,
+        "signature_present": bool(sig_info.get("signed")),
+        "signature_valid": sig_info.get("valid") if sig_info.get("signed") else None,
+        "signed_by": sig_record.signed_by if sig_record else None,
+        "has_provenance": has_provenance,
+        "source_url": prov.source_url if prov else None,
+        "expected_sha256": expected_sha256,
+        "expected_hash_matches": expected_matches,
+        "missing_provenance": missing_provenance,
+        "integrity_failed": integrity_failed,
+        "integrity_status": integrity_status,
+        "findings_count": len(findings_payload),
+        "unresolved_findings_count": unresolved_count,
+        "critical_high_count": crit_high_count,
+        "findings": findings_payload,
     }
 
 
@@ -108,18 +210,78 @@ def _edge(edge: LineageEdge) -> dict:
     }
 
 
+def _graph_summary(nodes: list[dict], edges: list[dict]) -> dict:
+    return {
+        "total_artifacts": len(nodes),
+        "total_relationships": len(edges),
+        "models": sum(1 for n in nodes if n["artifact_type"] == ArtifactType.MODEL.value),
+        "datasets": sum(1 for n in nodes if n["artifact_type"] == ArtifactType.DATASET.value),
+        "dependencies": sum(1 for n in nodes if n["artifact_type"] == ArtifactType.DEPENDENCY.value),
+        "artifacts_with_findings": sum(1 for n in nodes if n.get("findings_count", 0) > 0),
+        "unresolved_finding_artifacts": sum(1 for n in nodes if n.get("unresolved_findings_count", 0) > 0),
+        "high_critical_artifacts": sum(1 for n in nodes if n.get("risk_level") in _RISKY_LEVELS),
+        "quarantined_artifacts": sum(1 for n in nodes if n.get("status") == ArtifactStatus.QUARANTINED.value),
+        "integrity_failed_artifacts": sum(1 for n in nodes if n.get("integrity_failed")),
+        "missing_provenance_artifacts": sum(1 for n in nodes if n.get("missing_provenance")),
+    }
+
+
 def lineage_graph(db: Session, artifact: Artifact) -> dict:
     edges = {e.id: e for e in _reachable(db, artifact.id, downstream=False) + _reachable(db, artifact.id, downstream=True)}
     node_ids = {artifact.id} | {e.parent_id for e in edges.values()} | {e.child_id for e in edges.values()}
     nodes = [_node(db, a) for a in db.query(Artifact).filter(Artifact.id.in_(node_ids)).all()]
-    return {"root_id": artifact.id, "nodes": nodes, "edges": [_edge(e) for e in edges.values()]}
+    edge_dicts = [_edge(e) for e in edges.values()]
+    return {
+        "root_id": artifact.id,
+        "nodes": nodes,
+        "edges": edge_dicts,
+        "summary": _graph_summary(nodes, edge_dicts),
+    }
+
+
+def global_lineage_graph(
+    db: Session,
+    current_user: User,
+    *,
+    include_isolated: bool = False,
+) -> dict:
+    """Return full supply-chain graph across permitted artifacts for global visualization."""
+    privileged_roles = {UserRole.ADMIN.value, UserRole.SUPER_ADMIN.value, UserRole.AUDITOR.value}
+    art_query = db.query(Artifact)
+    if current_user and current_user.id != LOCAL_ANALYST_ID and current_user.role not in privileged_roles:
+        art_query = art_query.filter((Artifact.user_id == current_user.id) | (Artifact.user_id.is_(None)))
+    permitted_artifacts = art_query.order_by(Artifact.uploaded_at.desc()).limit(120).all()
+    permitted_ids = {a.id for a in permitted_artifacts}
+
+    all_edges = (
+        db.query(LineageEdge)
+        .filter(LineageEdge.parent_id.in_(permitted_ids), LineageEdge.child_id.in_(permitted_ids))
+        .order_by(LineageEdge.created_at.asc())
+        .all()
+        if permitted_ids
+        else []
+    )
+    connected_ids = {e.parent_id for e in all_edges} | {e.child_id for e in all_edges}
+    target_artifacts = (
+        permitted_artifacts
+        if include_isolated
+        else [a for a in permitted_artifacts if a.id in connected_ids]
+    )
+    nodes = [_node(db, a) for a in target_artifacts]
+    edge_dicts = [_edge(e) for e in all_edges]
+    return {
+        "root_id": target_artifacts[0].id if target_artifacts else None,
+        "nodes": nodes,
+        "edges": edge_dicts,
+        "summary": _graph_summary(nodes, edge_dicts),
+    }
 
 
 # ---------------------------------------------------------------------------
 # Scan-time checks
 # ---------------------------------------------------------------------------
 
-def _upstream_risk(db: Session, artifact: Artifact) -> list[Finding]:
+def _upstream_risk(db: Session, artifact: Artifact) -> list[ScannerFinding]:
     risky = []
     seen = {artifact.id}
     frontier = [artifact.id]
@@ -142,7 +304,7 @@ def _upstream_risk(db: Session, artifact: Artifact) -> list[Finding]:
         frontier = next_frontier
     if not risky:
         return []
-    return [Finding(
+    return [ScannerFinding(
         rule_id="LIN-001",
         finding_type=FindingType.UPSTREAM_RISK,
         severity=FindingSeverity.HIGH,
@@ -176,16 +338,16 @@ def _distribution(series) -> dict[str, float]:
     return {str(k): float(v) for k, v in series.value_counts(normalize=True).items()}
 
 
-def diff_datasets(parent_path: Path, child_path: Path, parent_name: str) -> list[Finding]:
+def diff_datasets(parent_path: Path, child_path: Path, parent_name: str) -> list[ScannerFinding]:
     from app.scanners.dataset_scanner import read_dataset
 
     parent_df, child_df = read_dataset(parent_path), read_dataset(child_path)
-    findings: list[Finding] = []
+    findings: list[ScannerFinding] = []
 
     parent_cols, child_cols = set(map(str, parent_df.columns)), set(map(str, child_df.columns))
     added, removed = sorted(child_cols - parent_cols), sorted(parent_cols - child_cols)
     if added or removed:
-        findings.append(Finding(
+        findings.append(ScannerFinding(
             rule_id="DATA-012",
             finding_type=FindingType.STRUCTURAL_ANOMALY,
             severity=FindingSeverity.MEDIUM,
@@ -196,7 +358,7 @@ def diff_datasets(parent_path: Path, child_path: Path, parent_name: str) -> list
         ))
 
     if len(parent_df) and abs(len(child_df) - len(parent_df)) / len(parent_df) > ROW_CHANGE_THRESHOLD:
-        findings.append(Finding(
+        findings.append(ScannerFinding(
             rule_id="DATA-013",
             finding_type=FindingType.STRUCTURAL_ANOMALY,
             severity=FindingSeverity.LOW,
@@ -212,7 +374,7 @@ def diff_datasets(parent_path: Path, child_path: Path, parent_name: str) -> list
         tvd = 0.5 * sum(abs(before.get(k, 0.0) - after.get(k, 0.0)) for k in set(before) | set(after))
         if tvd >= LABEL_SHIFT_THRESHOLD:
             fmt = lambda d: ", ".join(f"{k}={v:.0%}" for k, v in sorted(d.items()))  # noqa: E731
-            findings.append(Finding(
+            findings.append(ScannerFinding(
                 rule_id="DATA-014",
                 finding_type=FindingType.DATA_POISONING_INDICATOR,
                 severity=FindingSeverity.MEDIUM,
@@ -227,7 +389,7 @@ def diff_datasets(parent_path: Path, child_path: Path, parent_name: str) -> list
     return findings
 
 
-def run_lineage_checks(db: Session, artifact: Artifact, storage_path: Path) -> list[Finding]:
+def run_lineage_checks(db: Session, artifact: Artifact, storage_path: Path) -> list[ScannerFinding]:
     findings = _upstream_risk(db, artifact)
     if artifact.artifact_type == ArtifactType.DATASET.value:
         for edge in parents_of(db, artifact.id)[:3]:

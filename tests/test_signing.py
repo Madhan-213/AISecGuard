@@ -46,7 +46,7 @@ def test_sign_and_verify_scanned_artifact(client):
     assert signed.status_code == 201, signed.text
     assert signed.json()["sha256"] == art["sha256"]
 
-    verify = client.get(f"/api/v1/artifacts/{art['id']}/signature").json()
+    verify = client.get(f"/api/v1/artifacts/{art['id']}/signature", headers=headers).json()
     assert verify["signed"] is True
     assert verify["valid"] is True
 
@@ -58,14 +58,14 @@ def test_tampering_breaks_the_signature(client, db):
     client.post(f"/api/v1/artifacts/{art['id']}/sign", headers=headers)
 
     Path(db.get(Artifact, art["id"]).storage_path).write_bytes(b"swapped model")
-    verify = client.get(f"/api/v1/artifacts/{art['id']}/signature").json()
+    verify = client.get(f"/api/v1/artifacts/{art['id']}/signature", headers=headers).json()
     assert verify["valid"] is False
     assert any("hash" in reason.lower() for reason in verify["reasons"])
 
 
 def test_unsigned_artifact_reports_not_signed(client):
     art = upload(client, "unsigned.pkl", SAFE_PICKLE)
-    verify = client.get(f"/api/v1/artifacts/{art['id']}/signature").json()
+    verify = client.get(f"/api/v1/artifacts/{art['id']}/signature", headers=auth_headers(client)).json()
     assert verify == {"signed": False, "valid": False, "reasons": ["Artifact has not been signed."], "signature": None}
 
 
@@ -145,7 +145,7 @@ def test_backward_compatible_signature_verification_after_rotation(client):
     key_b = rotate_res.json()["new_key_id"]
     assert key_a != key_b
 
-    verify = client.get(f"/api/v1/artifacts/{art['id']}/signature").json()
+    verify = client.get(f"/api/v1/artifacts/{art['id']}/signature", headers=headers).json()
     assert verify["signed"] is True
     assert verify["valid"] is True
     assert verify["key_status"] == "ARCHIVED"

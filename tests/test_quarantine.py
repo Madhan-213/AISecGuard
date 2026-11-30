@@ -30,11 +30,13 @@ def get_auth_token(client: TestClient) -> str:
     return login_resp.json()["access_token"]
 
 
-def create_test_artifact(client: TestClient) -> str:
+def create_test_artifact(client: TestClient, token: str | None = None) -> str:
     """Helper to upload a model artifact and return its ID."""
+    tok = token or get_auth_token(client)
     resp = client.post(
         "/api/v1/artifacts/upload",
         files={"file": ("model_for_quarantine.pkl", io.BytesIO(b"model_binary_bytes"), "application/octet-stream")},
+        headers={"Authorization": f"Bearer {tok}"},
     )
     assert resp.status_code == 201
     return resp.json()["id"]
@@ -43,7 +45,7 @@ def create_test_artifact(client: TestClient) -> str:
 def test_quarantine_artifact_success(client: TestClient):
     """Test quarantining an artifact updates status and logs event."""
     token = get_auth_token(client)
-    art_id = create_test_artifact(client)
+    art_id = create_test_artifact(client, token=token)
 
     resp = client.post(
         f"/api/v1/artifacts/{art_id}/quarantine",
@@ -57,7 +59,7 @@ def test_quarantine_artifact_success(client: TestClient):
     assert "malicious payload" in data["reason"]
 
     # Verify artifact status updated
-    art_resp = client.get(f"/api/v1/artifacts/{art_id}")
+    art_resp = client.get(f"/api/v1/artifacts/{art_id}", headers={"Authorization": f"Bearer {token}"})
     assert art_resp.status_code == 200
     assert art_resp.json()["status"] == "QUARANTINED"
 
@@ -65,7 +67,7 @@ def test_quarantine_artifact_success(client: TestClient):
 def test_release_artifact_success(client: TestClient):
     """Test releasing a quarantined artifact restores its SCANNED status."""
     token = get_auth_token(client)
-    art_id = create_test_artifact(client)
+    art_id = create_test_artifact(client, token=token)
 
     # First quarantine
     client.post(
@@ -85,7 +87,7 @@ def test_release_artifact_success(client: TestClient):
     assert rel_data["action"] == "RELEASE"
 
     # Verify status changed to SCANNED
-    art_resp = client.get(f"/api/v1/artifacts/{art_id}")
+    art_resp = client.get(f"/api/v1/artifacts/{art_id}", headers={"Authorization": f"Bearer {token}"})
     assert art_resp.status_code == 200
     assert art_resp.json()["status"] == "SCANNED"
 
@@ -113,7 +115,7 @@ def test_release_requires_auth(client: TestClient):
 def test_quarantine_already_quarantined(client: TestClient):
     """Attempting to quarantine an already quarantined artifact returns HTTP 409."""
     token = get_auth_token(client)
-    art_id = create_test_artifact(client)
+    art_id = create_test_artifact(client, token=token)
 
     resp1 = client.post(
         f"/api/v1/artifacts/{art_id}/quarantine",
@@ -134,7 +136,7 @@ def test_quarantine_already_quarantined(client: TestClient):
 def test_release_unquarantined_artifact(client: TestClient):
     """Attempting to release an artifact that is not quarantined returns HTTP 400."""
     token = get_auth_token(client)
-    art_id = create_test_artifact(client)
+    art_id = create_test_artifact(client, token=token)
 
     resp = client.post(
         f"/api/v1/artifacts/{art_id}/release",
@@ -148,7 +150,7 @@ def test_release_unquarantined_artifact(client: TestClient):
 def test_quarantine_audit_events_list(client: TestClient):
     """Test retrieving the list of quarantine audit events for an artifact."""
     token = get_auth_token(client)
-    art_id = create_test_artifact(client)
+    art_id = create_test_artifact(client, token=token)
 
     # Quarantine then release
     client.post(

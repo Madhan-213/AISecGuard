@@ -1,6 +1,6 @@
 """
 AISecGuard — SQLAdmin Views
-Database administration panel available at /admin.
+Database administration panel available at /db-admin.
 Only users with is_admin=True can access the panel.
 
 Authentication is handled via the same JWT token stored in the browser.
@@ -25,7 +25,7 @@ from app.models.signature import ArtifactSignature
 
 class AdminAuth(AuthenticationBackend):
     """
-    Simple form-based login for the /admin panel.
+    Simple form-based login for the /db-admin panel.
     Uses the same credentials as the main app (email + password).
     Only is_admin=True users are allowed in.
     """

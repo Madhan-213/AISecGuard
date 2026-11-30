@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import select
 
 from app.db.session import get_db
-from app.core.dependencies import get_current_user
+from app.core.dependencies import get_current_user, get_admin_only
 from app.models.security_policy import SecurityPolicy
 from app.models.activity_log import ActivityLog
 from app.models.user import User
@@ -45,7 +45,7 @@ def update_policy(
     policy_id: str,
     payload: SecurityPolicyUpdate,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_admin_only),
 ):
     """Update a security policy value or enabled state."""
     policy = db.get(SecurityPolicy, policy_id)

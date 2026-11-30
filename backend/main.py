@@ -102,13 +102,20 @@ async def lifespan(application: FastAPI):
         "[STARTUP] Upload dir: %s | Max upload: %d MB | No-login: %s",
         settings.UPLOAD_DIR, settings.MAX_UPLOAD_SIZE_MB, settings.NO_LOGIN_REQUIRED
     )
+    if settings.SECRET_KEY == "CHANGE_ME_IN_PRODUCTION_USE_STRONG_RANDOM_KEY" or len(settings.SECRET_KEY) < 32:
+        logger.warning(
+            "[SECURITY-WARN] Default/short SECRET_KEY configured; override SECRET_KEY with a strong random value in production."
+        )
+    if settings.NO_LOGIN_REQUIRED:
+        logger.warning(
+            "[SECURITY-WARN] NO_LOGIN_REQUIRED=True is active (standalone single-device mode). Set NO_LOGIN_REQUIRED=False for multi-user deployments."
+        )
 
     from app.db.session import engine
     from app.db.base import Base
     from app.db.init_db import init_db
     init_db(engine)
     logger.info("[STARTUP] Database tables and default accounts ensured [OK]")
-
 
     # Task 4a: Add role column to users table if missing (SQLite ALTER TABLE migration)
     try:
@@ -153,6 +160,17 @@ async def lifespan(application: FastAPI):
                 conn.execute(text("ALTER TABLE scans ADD COLUMN risk_score INTEGER DEFAULT 0"))
                 conn.commit()
                 logger.info("[STARTUP] Added missing risk_score column to scans table [OK]")
+            for col_name, col_ddl in (
+                ("current_phase", "VARCHAR(60)"),
+                ("progress_message", "TEXT"),
+                ("error_message", "TEXT"),
+                ("cancel_requested", "BOOLEAN DEFAULT 0"),
+                ("phase_history_json", "TEXT"),
+            ):
+                if scan_cols and col_name not in scan_cols:
+                    conn.execute(text(f"ALTER TABLE scans ADD COLUMN {col_name} {col_ddl}"))
+                    conn.commit()
+                    logger.info("[STARTUP] Added missing %s column to scans table [OK]", col_name)
             # Add rule_id to findings table if missing
             find_res = conn.execute(text("PRAGMA table_info(findings)"))
             find_cols = [r[1] for r in find_res.fetchall()]
@@ -162,6 +180,13 @@ async def lifespan(application: FastAPI):
                 logger.info("[STARTUP] Added missing rule_id column to findings table [OK]")
     except Exception as exc:
         logger.debug("[STARTUP] Schema pragma check: %s", exc)
+
+    # Phase 3: Recover any scans stuck RUNNING/PENDING across an unclean restart
+    try:
+        from app.services.scan_service import recover_interrupted_scans
+        recover_interrupted_scans(engine)
+    except Exception as rec_exc:
+        logger.debug("[STARTUP] Interrupted scan recovery check: %s", rec_exc)
 
     logger.info("[STARTUP] CORS origins: %s", settings.CORS_ORIGINS)
     logger.info("[STARTUP] Ready — listening for requests")
@@ -220,15 +245,15 @@ def create_application() -> FastAPI:
     if static_logos_dir.exists():
         application.mount("/logos", StaticFiles(directory=str(static_logos_dir)), name="logos")
 
-    # ── SQLAdmin panel at /admin ─────────────────────────────────────────
+    # ── SQLAdmin panel at /db-admin (keeps SPA /admin routes conflict-free) ─
     from app.db.session import engine as _engine
     _auth_backend = AdminAuth(secret_key=settings.SECRET_KEY)
     _admin = Admin(
         application,
         engine=_engine,
         authentication_backend=_auth_backend,
-        title="AISecGuard Admin",
-        base_url="/admin",
+        title="AISecGuard DB Admin",
+        base_url="/db-admin",
         logo_url="/logos/logo-icon.png",
     )
     _admin.add_view(UserAdmin)
@@ -237,7 +262,7 @@ def create_application() -> FastAPI:
     _admin.add_view(FindingAdmin)
     _admin.add_view(LineageAdmin)
     _admin.add_view(SignatureAdmin)
-    logger.info("[STARTUP] Admin panel mounted at /admin")
+    logger.info("[STARTUP] SQLAdmin DB panel mounted at /db-admin")
 
     # Locate and serve compiled React frontend if distribution directory exists (Docker / Production)
     from pathlib import Path
@@ -268,7 +293,7 @@ def create_application() -> FastAPI:
             if exc.status_code == 404:
                 # API and system endpoints return standard 404 JSON
                 path_str = request.url.path
-                if path_str.startswith("/api/") or path_str in ("/health", "/docs", "/redoc", "/openapi.json"):
+                if path_str.startswith("/api/") or path_str.startswith("/db-admin") or path_str in ("/health", "/docs", "/redoc", "/openapi.json"):
                     return JSONResponse(status_code=404, content={"detail": exc.detail or "Not Found"})
                 
                 # Check for static file in dist

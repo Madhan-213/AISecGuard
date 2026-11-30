@@ -265,9 +265,19 @@ def _scan_pickle_format(
         ))
 
 
-def _scan_pytorch_format(result: ModelScanResult, header: bytes) -> None:
-    """Check PyTorch file magic bytes and note serialization type."""
-    is_zip = header[:4] == b"PK\x03\x04"
+def _make_sub_result(ext: str, file_bytes: bytes) -> ModelScanResult:
+    """Create a complete ModelScanResult for an archive member."""
+    return ModelScanResult(
+        file_extension=ext,
+        file_size=len(file_bytes),
+        sha256=hashlib.sha256(file_bytes).hexdigest(),
+        format_identified="UNKNOWN",
+    )
+
+
+def _scan_pytorch_format(result: ModelScanResult, data: bytes) -> None:
+    """Check PyTorch file magic bytes and inspect inner ZIP pickle payloads safely."""
+    is_zip = data[:4] == b"PK\x03\x04"
 
     if is_zip:
         result.format_identified = "PYTORCH_ZIP"
@@ -288,6 +298,75 @@ def _scan_pytorch_format(result: ModelScanResult, header: bytes) -> None:
                 "weights_only=True (PyTorch 2.0+) or preferring SafeTensors format."
             ),
         ))
+        try:
+            with zipfile.ZipFile(io.BytesIO(data), "r") as zf:
+                infolist = zf.infolist()
+                slip_members = [
+                    info.filename for info in infolist
+                    if ".." in info.filename or info.filename.startswith(("/", "\\"))
+                ]
+                if slip_members:
+                    result.findings.append(ModelFinding(
+                        rule_id="MODEL-ZIP-001",
+                        finding_type=FindingType.SUSPICIOUS_REFERENCE,
+                        severity=FindingSeverity.CRITICAL,
+                        title="Zip Slip path traversal detected in PyTorch archive",
+                        description="PyTorch archive contains path traversal member names ('..').",
+                        evidence="Malicious entry names:\n" + "\n".join(f"  - {m}" for m in slip_members[:5]),
+                        recommendation="Reject or quarantine this archive immediately.",
+                    ))
+                total_uncompressed = sum(info.file_size for info in infolist)
+                if total_uncompressed > 2 * 1024 * 1024 * 1024:
+                    result.findings.append(ModelFinding(
+                        rule_id="MODEL-ZIP-002",
+                        finding_type=FindingType.LARGE_FILE_WARNING,
+                        severity=FindingSeverity.HIGH,
+                        title="Potential zip bomb in PyTorch archive",
+                        description=f"Uncompressed size ({total_uncompressed / (1024*1024):.1f} MB) exceeds threshold.",
+                        evidence=f"Total uncompressed: {total_uncompressed} bytes",
+                        recommendation="Verify the archive contents before loading.",
+                    ))
+                for info in infolist:
+                    if info.is_dir() or info.file_size > 100 * 1024 * 1024:
+                        continue
+                    lower_name = info.filename.lower()
+                    if lower_name.endswith(".pkl") or lower_name.endswith(".pickle"):
+                        pkl_bytes = zf.read(info.filename)
+                        suspicious_refs, opcodes, parse_error = _inspect_pickle_bytes(pkl_bytes)
+                        if opcodes:
+                            result.pickle_opcodes_found = True
+                        if parse_error:
+                            result.findings.append(ModelFinding(
+                                rule_id="MODEL-011",
+                                finding_type=FindingType.OTHER,
+                                severity=FindingSeverity.MEDIUM,
+                                title=f"[{info.filename}] Scanner error inspecting PyTorch pickle member",
+                                description=f"Static inspection of inner pickle failed: {parse_error}",
+                                evidence=f"Parsing error: {parse_error}",
+                                recommendation="Verify the archive member is not corrupted or obfuscated.",
+                            ))
+                        if suspicious_refs:
+                            for ref in suspicious_refs:
+                                if ref not in result.suspicious_refs_found:
+                                    result.suspicious_refs_found.append(ref)
+                            evidence_text = "\n".join(f"  - {ref}" for ref in suspicious_refs)
+                            result.findings.append(ModelFinding(
+                                rule_id="MODEL-002",
+                                finding_type=FindingType.SUSPICIOUS_REFERENCE,
+                                severity=FindingSeverity.CRITICAL,
+                                title=f"Suspicious module/callable references found in PyTorch member {info.filename}",
+                                description=(
+                                    "Static inspection of pickle opcodes inside the PyTorch archive found "
+                                    "dangerous module/callable references capable of arbitrary code execution."
+                                ),
+                                evidence=f"Suspicious GLOBAL references found:\n{evidence_text}",
+                                recommendation=(
+                                    "DO NOT call torch.load() without weights_only=True on this artifact. "
+                                    "Reject or quarantine this file immediately."
+                                ),
+                            ))
+        except zipfile.BadZipFile:
+            pass
     else:
         result.format_identified = "PYTORCH_LEGACY"
         result.findings.append(ModelFinding(
@@ -299,12 +378,32 @@ def _scan_pytorch_format(result: ModelScanResult, header: bytes) -> None:
                 "The file appears to be in legacy PyTorch format (direct pickle serialization). "
                 "This format can execute arbitrary code during loading."
             ),
-            evidence=f"File header (hex): {header[:16].hex()}",
+            evidence=f"File header (hex): {data[:16].hex()}",
             recommendation=(
                 "Re-save the model using torch.save() with the default ZIP format "
                 "or migrate to SafeTensors for safer distribution."
             ),
         ))
+        suspicious_refs, opcodes, _ = _inspect_pickle_bytes(data)
+        if opcodes:
+            result.pickle_opcodes_found = True
+        if suspicious_refs:
+            for ref in suspicious_refs:
+                if ref not in result.suspicious_refs_found:
+                    result.suspicious_refs_found.append(ref)
+            evidence_text = "\n".join(f"  - {ref}" for ref in suspicious_refs)
+            result.findings.append(ModelFinding(
+                rule_id="MODEL-002",
+                finding_type=FindingType.SUSPICIOUS_REFERENCE,
+                severity=FindingSeverity.CRITICAL,
+                title="Suspicious module/callable references found in legacy PyTorch pickle",
+                description=(
+                    "Static opcode analysis of the legacy PyTorch checkpoint detected "
+                    "references to dangerous modules/callables."
+                ),
+                evidence=f"Suspicious GLOBAL references found:\n{evidence_text}",
+                recommendation="DO NOT load this artifact. Quarantine and inspect provenance.",
+            ))
 
 
 def _scan_hdf5_format(result: ModelScanResult, header: bytes) -> None:
@@ -671,7 +770,7 @@ def _scan_zip_repository_format(result: ModelScanResult, path: Path) -> None:
                 # 1. Model weights
                 if ext in (".pkl", ".pickle", ".joblib"):
                     manifest_counts["model"] += 1
-                    sub_result = ModelScanResult(file_extension=ext, file_size=info.file_size)
+                    sub_result = _make_sub_result(ext, file_bytes)
                     _scan_pickle_format(sub_result, file_bytes, ext)
                     for f in sub_result.findings:
                         result.findings.append(ModelFinding(
@@ -686,8 +785,8 @@ def _scan_zip_repository_format(result: ModelScanResult, path: Path) -> None:
 
                 elif ext in (".pt", ".pth"):
                     manifest_counts["model"] += 1
-                    sub_result = ModelScanResult(file_extension=ext, file_size=info.file_size)
-                    _scan_pytorch_format(sub_result, file_bytes[:16])
+                    sub_result = _make_sub_result(ext, file_bytes)
+                    _scan_pytorch_format(sub_result, file_bytes)
                     for f in sub_result.findings:
                         result.findings.append(ModelFinding(
                             rule_id=f.rule_id,
@@ -701,7 +800,7 @@ def _scan_zip_repository_format(result: ModelScanResult, path: Path) -> None:
 
                 elif ext == ".safetensors":
                     manifest_counts["model"] += 1
-                    sub_result = ModelScanResult(file_extension=ext, file_size=info.file_size)
+                    sub_result = _make_sub_result(ext, file_bytes)
                     _scan_safetensors_format(sub_result, file_bytes)
                     for f in sub_result.findings:
                         result.findings.append(ModelFinding(
@@ -716,7 +815,7 @@ def _scan_zip_repository_format(result: ModelScanResult, path: Path) -> None:
 
                 elif ext == ".onnx":
                     manifest_counts["model"] += 1
-                    sub_result = ModelScanResult(file_extension=ext, file_size=info.file_size)
+                    sub_result = _make_sub_result(ext, file_bytes)
                     _scan_onnx_format(sub_result, file_bytes)
                     for f in sub_result.findings:
                         result.findings.append(ModelFinding(
@@ -751,7 +850,7 @@ def _scan_zip_repository_format(result: ModelScanResult, path: Path) -> None:
                         tmp_dep_path.unlink(missing_ok=True)
 
                 # 3. Datasets (.csv, .jsonl, .parquet)
-                elif ext in (".csv", ".jsonl"):
+                elif ext in (".csv", ".jsonl", ".parquet"):
                     manifest_counts["dataset"] += 1
                     with tempfile.NamedTemporaryFile("wb", suffix=ext, delete=False) as tmp_data:
                         tmp_data.write(file_bytes)
@@ -779,7 +878,7 @@ def _scan_zip_repository_format(result: ModelScanResult, path: Path) -> None:
                         if "auto_map" in cfg:
                             auto_map_str = json.dumps(cfg["auto_map"], indent=2)
                             result.findings.append(ModelFinding(
-                                rule_id="MODEL-010",
+                                rule_id="MODEL-012",
                                 finding_type=FindingType.SUSPICIOUS_REFERENCE,
                                 severity=FindingSeverity.HIGH,
                                 title=f"[{info.filename}] Hugging Face custom code auto_map detected",
@@ -898,7 +997,7 @@ def scan_model_file(storage_path: str | Path) -> ModelScanResult:
     elif ext in (".pkl", ".pickle", ".joblib"):
         _scan_pickle_format(result, full_data, ext)
     elif ext in (".pt", ".pth"):
-        _scan_pytorch_format(result, header)
+        _scan_pytorch_format(result, full_data)
     elif ext == ".h5":
         _scan_hdf5_format(result, header)
     elif ext == ".onnx":

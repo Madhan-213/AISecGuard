@@ -75,7 +75,7 @@ def test_graph_includes_ancestors_and_descendants(client):
     _link(client, headers, raw["id"], clean["id"], "DERIVED_FROM")
     _link(client, headers, clean["id"], model["id"], "TRAINED_ON")
 
-    graph = client.get(f"/api/v1/artifacts/{clean['id']}/lineage").json()
+    graph = client.get(f"/api/v1/artifacts/{clean['id']}/lineage", headers=headers).json()
     assert {n["id"] for n in graph["nodes"]} == {raw["id"], clean["id"], model["id"]}
     assert len(graph["edges"]) == 2
     assert graph["root_id"] == clean["id"]
@@ -87,7 +87,7 @@ def test_delete_link(client):
     b = upload(client, "del_b.csv", SAFE_CSV)
     edge = _link(client, headers, a["id"], b["id"], "DERIVED_FROM").json()
     assert client.delete(f"/api/v1/lineage/{edge['id']}", headers=headers).status_code == 204
-    assert client.get(f"/api/v1/artifacts/{b['id']}/lineage").json()["edges"] == []
+    assert client.get(f"/api/v1/artifacts/{b['id']}/lineage", headers=headers).json()["edges"] == []
 
 
 def test_model_trained_on_quarantined_data_inherits_risk(client):

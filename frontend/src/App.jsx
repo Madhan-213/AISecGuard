@@ -5,6 +5,7 @@
  * public homepage, login/register, and route authorization.
  */
 
+import { useEffect, useState } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { AdminAuthProvider, useAdminAuth } from './admin/context/AdminAuthContext';
@@ -15,6 +16,7 @@ import AdminLayout from './admin/components/AdminLayout';
 
 // Public & User Portal Pages
 import HomePage from './pages/HomePage';
+import ErrorPage from './pages/ErrorPage';
 import LoginPage from './pages/LoginPage';
 import RegisterPage from './pages/RegisterPage';
 import DashboardPage from './pages/DashboardPage';
@@ -30,11 +32,13 @@ import ReportsPage from './pages/ReportsPage';
 import VulnerabilitiesPage from './pages/VulnerabilitiesPage';
 import ModelAnalysisPage from './pages/ModelAnalysisPage';
 import DatasetAnalysisPage from './pages/DatasetAnalysisPage';
+import DependencyAnalysisPage from './pages/DependencyAnalysisPage';
 import IntegrityProvenancePage from './pages/IntegrityProvenancePage';
 import NotificationsPage from './pages/NotificationsPage';
 import ActivityLogsPage from './pages/ActivityLogsPage';
 import SecurityPoliciesPage from './pages/SecurityPoliciesPage';
 import AboutPage from './pages/AboutPage';
+import InvestigationPage from './pages/InvestigationPage';
 
 // Admin Control Portal Pages
 import AdminLoginPage from './admin/pages/AdminLoginPage';
@@ -51,12 +55,81 @@ import AdminScanConfigPage from './admin/pages/AdminScanConfigPage';
 import AdminSystemHealthPage from './admin/pages/AdminSystemHealthPage';
 import AdminBackupsPage from './admin/pages/AdminBackupsPage';
 
+function NetworkStatusBanner() {
+  const [offlineMsg, setOfflineMsg] = useState(null);
+
+  useEffect(() => {
+    const onNetError = (e) => {
+      setOfflineMsg(e?.detail?.message || 'Unable to reach AISecGuard backend service.');
+    };
+    const onNetOk = () => setOfflineMsg(null);
+    const onOffline = () => setOfflineMsg('Your browser appears offline. Waiting for connection…');
+    const onOnline = () => setOfflineMsg(null);
+
+    window.addEventListener('aisecguard:network-error', onNetError);
+    window.addEventListener('aisecguard:network-ok', onNetOk);
+    window.addEventListener('offline', onOffline);
+    window.addEventListener('online', onOnline);
+    return () => {
+      window.removeEventListener('aisecguard:network-error', onNetError);
+      window.removeEventListener('aisecguard:network-ok', onNetOk);
+      window.removeEventListener('offline', onOffline);
+      window.removeEventListener('online', onOnline);
+    };
+  }, []);
+
+  if (!offlineMsg) return null;
+
+  return (
+    <div
+      role="status"
+      style={{
+        position: 'fixed',
+        bottom: '1rem',
+        right: '1rem',
+        zIndex: 9999,
+        display: 'flex',
+        alignItems: 'center',
+        gap: '0.75rem',
+        padding: '0.75rem 1rem',
+        borderRadius: 12,
+        background: '#1e1b4b',
+        color: '#fef3c7',
+        border: '1px solid rgba(245, 158, 11, 0.45)',
+        boxShadow: '0 12px 28px rgba(0,0,0,0.35)',
+        fontSize: '0.82rem',
+        fontWeight: 600,
+        maxWidth: 420,
+      }}
+    >
+      <span>{offlineMsg}</span>
+      <button
+        type="button"
+        onClick={() => window.location.reload()}
+        style={{
+          background: '#f59e0b',
+          color: '#111827',
+          border: 'none',
+          borderRadius: 6,
+          padding: '0.25rem 0.6rem',
+          fontSize: '0.75rem',
+          fontWeight: 700,
+          cursor: 'pointer',
+          flexShrink: 0,
+        }}
+      >
+        Retry
+      </button>
+    </div>
+  );
+}
+
 /**
  * Authentication and authorization guard wrapping protected user dashboard pages.
- * Redirects unauthenticated sessions to /login.
+ * Redirects unauthenticated sessions to /login, or displays network recovery view if server is offline.
  */
 function AppShell({ children }) {
-  const { loading, isAuthenticated } = useAuth();
+  const { loading, isAuthenticated, networkError, retryAuth } = useAuth();
   const location = useLocation();
 
   if (loading) {
@@ -66,6 +139,10 @@ function AppShell({ children }) {
         <span style={{ color: 'var(--color-text-muted)', fontSize: '0.85rem' }}>Verifying security credentials…</span>
       </div>
     );
+  }
+
+  if (networkError && !isAuthenticated) {
+    return <ErrorPage mode="network" message={networkError} onRetry={retryAuth} />;
   }
 
   if (!isAuthenticated) {
@@ -106,11 +183,13 @@ export default function App() {
         <BrowserRouter>
           <AuthProvider>
             <AdminAuthProvider>
+              <NetworkStatusBanner />
               <Routes>
                 {/* ── Public pages (no layout) ─────────────────────────── */}
                 <Route path="/" element={<HomePage />} />
                 <Route path="/login" element={<LoginPage />} />
                 <Route path="/register" element={<RegisterPage />} />
+                <Route path="/404" element={<ErrorPage mode="404" />} />
 
                 {/* ── Protected User Portal / App Shell pages ───────────── */}
                 <Route
@@ -186,6 +265,14 @@ export default function App() {
                   }
                 />
                 <Route
+                  path="/artifacts/:artifactId"
+                  element={
+                    <AppShell>
+                      <ArtifactRegistryPage />
+                    </AppShell>
+                  }
+                />
+                <Route
                   path="/reports"
                   element={
                     <AppShell>
@@ -202,6 +289,14 @@ export default function App() {
                   }
                 />
                 <Route
+                  path="/investigations/:findingId"
+                  element={
+                    <AppShell>
+                      <InvestigationPage />
+                    </AppShell>
+                  }
+                />
+                <Route
                   path="/models"
                   element={
                     <AppShell>
@@ -214,6 +309,14 @@ export default function App() {
                   element={
                     <AppShell>
                       <DatasetAnalysisPage />
+                    </AppShell>
+                  }
+                />
+                <Route
+                  path="/dependencies"
+                  element={
+                    <AppShell>
+                      <DependencyAnalysisPage />
                     </AppShell>
                   }
                 />
@@ -358,8 +461,20 @@ export default function App() {
                   }
                 />
 
-                {/* ── Catch-all: redirect to dashboard ─────────────────── */}
-                <Route path="*" element={<Navigate to="/dashboard" replace />} />
+                <Route
+                  path="/artifacts/:artifactId"
+                  element={
+                    <AppShell>
+                      <ArtifactRegistryPage />
+                    </AppShell>
+                  }
+                />
+                <Route
+                  path="/admin/*"
+                  element={<ErrorPage mode="404" homePath="/admin/dashboard" homeLabel="Admin Dashboard" />}
+                />
+                {/* ── Catch-all 404 Page ────────────────────────────────── */}
+                <Route path="*" element={<ErrorPage mode="404" />} />
               </Routes>
             </AdminAuthProvider>
           </AuthProvider>

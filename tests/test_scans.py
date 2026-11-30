@@ -9,17 +9,23 @@ import pytest
 from fastapi.testclient import TestClient
 
 from tests.conftest import make_suspicious_pickle_bytes
+from tests.supply_chain_helpers import auth_headers
 
 
 # ---------------------------------------------------------------------------
 # Helper
 # ---------------------------------------------------------------------------
 
-def upload_pkl(client: TestClient, content: bytes, filename: str = "model.pkl") -> dict:
+def upload_pkl(client: TestClient, content: bytes, filename: str = "model.pkl", headers: dict | None = None) -> dict:
     """Upload a pkl file and return the artifact response dict."""
+    hdr = headers or getattr(client, "_scan_test_hdr", None)
+    if hdr is None:
+        hdr = auth_headers(client)
+        setattr(client, "_scan_test_hdr", hdr)
     response = client.post(
         "/api/v1/artifacts/upload",
         files={"file": (filename, io.BytesIO(content), "application/octet-stream")},
+        headers=hdr,
     )
     assert response.status_code == 201, response.text
     return response.json()
@@ -31,10 +37,12 @@ def upload_pkl(client: TestClient, content: bytes, filename: str = "model.pkl") 
 
 def test_create_scan_for_artifact(client: TestClient):
     """Creating a scan for a valid artifact returns COMPLETED scan."""
-    artifact = upload_pkl(client, pickle.dumps({"weights": [0.1, 0.2]}))
+    hdr = auth_headers(client)
+    artifact = upload_pkl(client, pickle.dumps({"weights": [0.1, 0.2]}), headers=hdr)
     response = client.post(
         "/api/v1/scans",
         json={"artifact_id": artifact["id"]},
+        headers=hdr,
     )
     assert response.status_code == 201
     scan = response.json()
@@ -45,10 +53,12 @@ def test_create_scan_for_artifact(client: TestClient):
 
 def test_scan_produces_findings(client: TestClient):
     """A pickle model scan produces at least one finding (UNSAFE_SERIALIZATION)."""
-    artifact = upload_pkl(client, pickle.dumps({"test": True}))
+    hdr = auth_headers(client)
+    artifact = upload_pkl(client, pickle.dumps({"test": True}), headers=hdr)
     response = client.post(
         "/api/v1/scans",
         json={"artifact_id": artifact["id"]},
+        headers=hdr,
     )
     assert response.status_code == 201
     scan = response.json()
@@ -57,10 +67,12 @@ def test_scan_produces_findings(client: TestClient):
 
 def test_scan_suspicious_model_raises_high_risk(client: TestClient):
     """Scanning a suspicious pickle produces HIGH or CRITICAL risk level."""
-    artifact = upload_pkl(client, make_suspicious_pickle_bytes(), "suspicious.pkl")
+    hdr = auth_headers(client)
+    artifact = upload_pkl(client, make_suspicious_pickle_bytes(), "suspicious.pkl", headers=hdr)
     response = client.post(
         "/api/v1/scans",
         json={"artifact_id": artifact["id"]},
+        headers=hdr,
     )
     assert response.status_code == 201
     scan = response.json()
@@ -74,6 +86,7 @@ def test_scan_missing_artifact(client: TestClient):
     response = client.post(
         "/api/v1/scans",
         json={"artifact_id": "nonexistent-id"},
+        headers=auth_headers(client),
     )
     assert response.status_code == 404
 
@@ -84,20 +97,22 @@ def test_scan_missing_artifact(client: TestClient):
 
 def test_list_scans_empty(client: TestClient):
     """GET /scans returns empty list when no scans exist."""
-    response = client.get("/api/v1/scans")
+    response = client.get("/api/v1/scans", headers=auth_headers(client))
     assert response.status_code == 200
     assert response.json()["total"] == 0
 
 
 def test_get_scan_by_id(client: TestClient):
     """Scan can be retrieved by ID with findings."""
-    artifact = upload_pkl(client, pickle.dumps({"data": 1}))
+    hdr = auth_headers(client)
+    artifact = upload_pkl(client, pickle.dumps({"data": 1}), headers=hdr)
     scan = client.post(
         "/api/v1/scans",
         json={"artifact_id": artifact["id"]},
+        headers=hdr,
     ).json()
 
-    response = client.get(f"/api/v1/scans/{scan['id']}")
+    response = client.get(f"/api/v1/scans/{scan['id']}", headers=hdr)
     assert response.status_code == 200
     data = response.json()
     assert data["id"] == scan["id"]
@@ -106,7 +121,7 @@ def test_get_scan_by_id(client: TestClient):
 
 def test_get_scan_not_found(client: TestClient):
     """GET /scans/{bad_id} returns 404."""
-    response = client.get("/api/v1/scans/nonexistent-scan-id")
+    response = client.get("/api/v1/scans/nonexistent-scan-id", headers=auth_headers(client))
     assert response.status_code == 404
 
 
@@ -116,10 +131,11 @@ def test_get_scan_not_found(client: TestClient):
 
 def test_findings_created_after_scan(client: TestClient):
     """After scanning, findings appear in GET /findings."""
-    artifact = upload_pkl(client, pickle.dumps({"weights": [1, 2, 3]}))
-    client.post("/api/v1/scans", json={"artifact_id": artifact["id"]})
+    hdr = auth_headers(client)
+    artifact = upload_pkl(client, pickle.dumps({"weights": [1, 2, 3]}), headers=hdr)
+    client.post("/api/v1/scans", json={"artifact_id": artifact["id"]}, headers=hdr)
 
-    response = client.get("/api/v1/findings")
+    response = client.get("/api/v1/findings", headers=hdr)
     assert response.status_code == 200
     data = response.json()
     assert data["total"] > 0
@@ -127,19 +143,21 @@ def test_findings_created_after_scan(client: TestClient):
 
 def test_get_finding_by_id(client: TestClient):
     """Individual findings can be retrieved by ID."""
-    artifact = upload_pkl(client, pickle.dumps({"test": True}))
+    hdr = auth_headers(client)
+    artifact = upload_pkl(client, pickle.dumps({"test": True}), headers=hdr)
     scan = client.post(
         "/api/v1/scans",
         json={"artifact_id": artifact["id"]},
+        headers=hdr,
     ).json()
 
     finding_id = scan["findings"][0]["id"]
-    response = client.get(f"/api/v1/findings/{finding_id}")
+    response = client.get(f"/api/v1/findings/{finding_id}", headers=hdr)
     assert response.status_code == 200
     assert response.json()["id"] == finding_id
 
 
 def test_get_finding_not_found(client: TestClient):
     """GET /findings/{bad_id} returns 404."""
-    response = client.get("/api/v1/findings/nonexistent-finding-id")
+    response = client.get("/api/v1/findings/nonexistent-finding-id", headers=auth_headers(client))
     assert response.status_code == 404

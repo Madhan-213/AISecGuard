@@ -48,6 +48,12 @@ def register(request: Request, body: UserRegisterRequest, db: Session = Depends(
     - Returns HTTP 409 if email is already registered.
     - Passwords are hashed with bcrypt before storage.
     """
+    if body.role and body.role.strip().upper() == UserRole.SUPER_ADMIN.value:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="SUPER_ADMIN accounts cannot be self-registered.",
+        )
+
     try:
         user = auth_service.create_user(
             db=db,

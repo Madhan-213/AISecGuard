@@ -1,24 +1,41 @@
 /**
- * AISecGuard — Notifications Page
- * In-app security alerts, scan completion triggers, quarantine notifications, and system events.
+ * AISecGuard — Notification Center
+ * Displays scan completion events, high/critical findings alerts, quarantine notices, and deep links.
  */
 
-import { useState, useEffect } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-  Bell,
-  CheckCircle2,
   AlertTriangle,
-  ShieldAlert,
-  Info,
+  Bell,
   Check,
-  Trash2,
+  CheckCircle2,
   ExternalLink,
-  Clock,
+  Info,
+  RefreshCw,
+  ShieldAlert,
+  Trash2,
 } from 'lucide-react';
-import { notificationsApi, apiErrorMessage } from '../api/client';
+import { apiErrorMessage, notificationsApi } from '../api/client';
 import { useToast } from '../context/ToastContext';
 import PaginationControl from '../components/PaginationControl';
+import {
+  EmptyState,
+  ErrorState,
+  LoadingState,
+  PageHeader,
+  PageShell,
+  SectionPanel,
+  formatDateTime,
+} from '../components/ui/AnalystUI';
+
+function SeverityIcon({ severity }) {
+  const s = (severity || '').toUpperCase();
+  if (s === 'CRITICAL') return <ShieldAlert size={17} style={{ color: '#ef4444', flexShrink: 0 }} />;
+  if (s === 'WARNING' || s === 'HIGH') return <AlertTriangle size={17} style={{ color: '#f59e0b', flexShrink: 0 }} />;
+  if (s === 'SUCCESS') return <CheckCircle2 size={17} style={{ color: '#10b981', flexShrink: 0 }} />;
+  return <Info size={17} style={{ color: '#3b82f6', flexShrink: 0 }} />;
+}
 
 export default function NotificationsPage() {
   const navigate = useNavigate();
@@ -26,40 +43,38 @@ export default function NotificationsPage() {
 
   const [notifications, setNotifications] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
-  const [filter, setFilter] = useState('ALL'); // ALL, UNREAD
+  const [error, setError] = useState('');
+  const [filter, setFilter] = useState('ALL');
   const [currentPage, setCurrentPage] = useState(1);
-  const PAGE_SIZE = 10;
+  const [pageSize, setPageSize] = useState(10);
 
-  useEffect(() => {
-    setCurrentPage(1);
-  }, [filter]);
-
-  const fetchNotifications = async () => {
+  const fetchNotifications = useCallback(async () => {
+    setLoading(true);
+    setError('');
     try {
-      setLoading(true);
-      setError(null);
       const res = await notificationsApi.list();
       setNotifications(res.data?.notifications || []);
     } catch (err) {
-      setError(apiErrorMessage(err, 'Failed loading notifications.'));
+      setError(apiErrorMessage(err, 'Failed to load notifications.'));
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     fetchNotifications();
-  }, []);
+  }, [fetchNotifications]);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [filter, pageSize]);
 
   const handleMarkAsRead = async (id) => {
     try {
       await notificationsApi.markAsRead(id);
-      setNotifications((prev) =>
-        prev.map((n) => (n.id === id ? { ...n, is_read: true } : n))
-      );
+      setNotifications((prev) => prev.map((n) => (n.id === id ? { ...n, is_read: true } : n)));
     } catch (err) {
-      toast.error(apiErrorMessage(err, 'Failed marking notification as read.'));
+      toast.error(apiErrorMessage(err, 'Failed to mark as read.'));
     }
   };
 
@@ -69,7 +84,7 @@ export default function NotificationsPage() {
       setNotifications((prev) => prev.map((n) => ({ ...n, is_read: true })));
       toast.success('All notifications marked as read.');
     } catch (err) {
-      toast.error(apiErrorMessage(err, 'Failed marking all as read.'));
+      toast.error(apiErrorMessage(err, 'Failed to mark all as read.'));
     }
   };
 
@@ -83,192 +98,144 @@ export default function NotificationsPage() {
     }
   };
 
-  const filtered = notifications.filter((n) => {
-    if (filter === 'UNREAD') return !n.is_read;
-    return true;
-  });
-
-  const paginatedNotifications = filtered.slice(
-    (currentPage - 1) * PAGE_SIZE,
-    currentPage * PAGE_SIZE
-  );
-
-  const getSeverityIcon = (sev) => {
-    const s = (sev || '').toUpperCase();
-    if (s === 'CRITICAL') return <ShieldAlert size={18} className="text-red-500" />;
-    if (s === 'WARNING') return <AlertTriangle size={18} className="text-amber-500" />;
-    if (s === 'SUCCESS') return <CheckCircle2 size={18} className="text-emerald-500" />;
-    return <Info size={18} className="text-blue-500" />;
-  };
-
+  const filtered = notifications.filter((n) => (filter === 'UNREAD' ? !n.is_read : true));
+  const paginated = filtered.slice((currentPage - 1) * pageSize, currentPage * pageSize);
   const unreadCount = notifications.filter((n) => !n.is_read).length;
 
   return (
-    <div className="page-container animate-fade-in" style={{ padding: '1.5rem', maxWidth: 1000, margin: '0 auto' }}>
-      {/* Header */}
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1.5rem', flexWrap: 'wrap', gap: '1rem' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
-          <div style={{ width: 38, height: 38, borderRadius: 10, background: 'linear-gradient(135deg, #8b5cf6, #3b82f6)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#fff', boxShadow: '0 4px 14px rgba(139, 92, 246, 0.35)' }}>
-            <Bell size={20} />
-          </div>
-          <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
-              <h1 style={{ fontSize: '1.45rem', fontWeight: 800, color: 'var(--color-text)', letterSpacing: '-0.02em', margin: 0 }}>
-                Notifications & Alerts
-              </h1>
-              {unreadCount > 0 && (
-                <span className="badge badge-critical" style={{ fontSize: '0.72rem' }}>
-                  {unreadCount} unread
-                </span>
-              )}
-            </div>
-            <p style={{ fontSize: '0.82rem', color: 'var(--color-text-muted)', margin: 0, marginTop: '0.15rem' }}>
-              Real-time threat alerts, quarantine events, and scanner completion notices.
-            </p>
-          </div>
-        </div>
+    <PageShell maxWidth={1020}>
+      <PageHeader
+        icon={Bell}
+        title="Notifications"
+        subtitle="Security alerts for completed scans, high/critical detections, and containment actions."
+        tone="#4f46e5"
+        badge={
+          unreadCount > 0 ? (
+            <span className="badge badge-critical">{unreadCount} unread</span>
+          ) : null
+        }
+        actions={
+          <>
+            <button type="button" className="btn btn-ghost" onClick={fetchNotifications} style={{ fontSize: '0.8rem' }}>
+              <RefreshCw size={14} className={loading ? 'spin' : undefined} /> Refresh
+            </button>
+            {unreadCount > 0 && (
+              <button type="button" className="btn btn-secondary" onClick={handleMarkAllRead} style={{ fontSize: '0.8rem' }}>
+                <Check size={14} /> Mark All Read
+              </button>
+            )}
+          </>
+        }
+      />
 
-        {unreadCount > 0 && (
-          <button
-            className="btn btn-ghost"
-            onClick={handleMarkAllRead}
-            style={{ fontSize: '0.8rem', padding: '0.45rem 0.85rem', display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}
-          >
-            <Check size={14} />
-            <span>Mark All as Read</span>
-          </button>
-        )}
-      </div>
-
-      {/* Filter Tabs */}
-      <div className="card" style={{ padding: '0.75rem 1rem', marginBottom: '1.25rem', display: 'flex', alignItems: 'center', justifyContent: 'space-between', border: '1px solid var(--color-border)', borderRadius: 12 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+      <div className="asg-toolbar">
+        <div className="asg-filter-pills">
           {['ALL', 'UNREAD'].map((tab) => (
-            <button
-              key={tab}
-              onClick={() => setFilter(tab)}
-              style={{
-                fontSize: '0.78rem',
-                fontWeight: filter === tab ? 700 : 500,
-                padding: '0.35rem 0.75rem',
-                borderRadius: 8,
-                border: '1px solid',
-                borderColor: filter === tab ? 'var(--color-primary)' : 'transparent',
-                background: filter === tab ? 'var(--color-primary-light)' : 'transparent',
-                color: filter === tab ? 'var(--color-primary)' : 'var(--color-text-muted)',
-                cursor: 'pointer',
-              }}
-            >
-              {tab === 'ALL' ? `All Notifications (${notifications.length})` : `Unread (${unreadCount})`}
+            <button key={tab} type="button" onClick={() => setFilter(tab)} className={`asg-pill ${filter === tab ? 'asg-pill--active' : ''}`}>
+              {tab === 'ALL' ? `All (${notifications.length})` : `Unread (${unreadCount})`}
             </button>
           ))}
         </div>
       </div>
 
-      {/* Notifications List */}
-      <div className="card" style={{ border: '1px solid var(--color-border)', borderRadius: 12, overflow: 'hidden' }}>
+      <SectionPanel noPadding>
         {loading ? (
-          <div style={{ padding: '3rem', textAlign: 'center', color: 'var(--color-text-muted)' }}>
-            <span className="spinner" style={{ width: 28, height: 28, margin: '0 auto 0.75rem' }} />
-            <div>Loading security alerts…</div>
-          </div>
+          <LoadingState message="Loading alerts…" rows={4} />
         ) : error ? (
-          <div style={{ padding: '2rem', textAlign: 'center', color: '#ef4444' }}>
-            <AlertTriangle size={24} style={{ margin: '0 auto 0.5rem' }} />
-            <div>{error}</div>
-          </div>
+          <ErrorState message={error} onRetry={fetchNotifications} />
         ) : filtered.length === 0 ? (
-          <div style={{ padding: '3rem', textAlign: 'center', color: 'var(--color-text-muted)' }}>
-            <Bell size={32} style={{ margin: '0 auto 0.75rem', opacity: 0.4 }} />
-            <div style={{ fontWeight: 600 }}>No notifications found.</div>
-            <p style={{ fontSize: '0.8rem', marginTop: '0.25rem' }}>All clear! You are caught up with all security alerts.</p>
-          </div>
+          <EmptyState icon={Bell} title="No notifications" description="You are caught up with all security alerts." />
         ) : (
           <>
             <PaginationControl
               currentPage={currentPage}
               totalItems={filtered.length}
-              pageSize={PAGE_SIZE}
+              pageSize={pageSize}
+              onPageChange={setCurrentPage}
+              onPageSizeChange={setPageSize}
+              itemLabel="notifications"
+              position="top"
+            />
+            <div style={{ overflowX: 'auto' }}>
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th style={{ width: 46 }}>#</th>
+                    <th style={{ width: 64 }}>Alert</th>
+                    <th>Title &amp; Message</th>
+                    <th>Status</th>
+                    <th>Created</th>
+                    <th style={{ textAlign: 'right' }}>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {paginated.map((item, idx) => (
+                    <tr
+                      key={item.id}
+                      style={{
+                        background: item.is_read ? undefined : 'var(--color-primary-light)',
+                      }}
+                    >
+                      <td className="font-mono tabular-nums" style={{ fontSize: '0.75rem', fontWeight: 700, color: 'var(--color-text-muted)' }}>
+                        {(currentPage - 1) * pageSize + idx + 1}
+                      </td>
+                      <td>
+                        <SeverityIcon severity={item.severity} />
+                      </td>
+                      <td>
+                        <div style={{ fontWeight: item.is_read ? 600 : 700, fontSize: '0.84rem', color: 'var(--color-text)' }}>
+                          {item.title}
+                        </div>
+                        <div style={{ fontSize: '0.76rem', color: 'var(--color-text-muted)', marginTop: 2, lineHeight: 1.4 }}>
+                          {item.message}
+                        </div>
+                      </td>
+                      <td>
+                        <span className={`badge ${item.is_read ? 'badge-info' : 'badge-high'}`} style={{ fontSize: '0.68rem' }}>
+                          {item.is_read ? 'Read' : 'Unread'}
+                        </span>
+                      </td>
+                      <td style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)', whiteSpace: 'nowrap' }}>
+                        {formatDateTime(item.created_at)}
+                      </td>
+                      <td style={{ textAlign: 'right' }}>
+                        <div style={{ display: 'inline-flex', gap: '0.35rem', alignItems: 'center' }}>
+                          {item.link && (
+                            <button
+                              type="button"
+                              className="btn btn-ghost"
+                              style={{ padding: '0.28rem 0.5rem', fontSize: '0.74rem' }}
+                              onClick={() => navigate(item.link)}
+                            >
+                              Inspect <ExternalLink size={11} />
+                            </button>
+                          )}
+                          {!item.is_read && (
+                            <button type="button" className="btn btn-ghost" style={{ padding: '0.3rem 0.5rem' }} title="Mark as read" onClick={() => handleMarkAsRead(item.id)}>
+                              <Check size={14} />
+                            </button>
+                          )}
+                          <button type="button" className="btn btn-ghost" style={{ padding: '0.3rem 0.5rem' }} title="Dismiss" onClick={() => handleDelete(item.id)}>
+                            <Trash2 size={14} />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <PaginationControl
+              currentPage={currentPage}
+              totalItems={filtered.length}
+              pageSize={pageSize}
               onPageChange={setCurrentPage}
               itemLabel="notifications"
+              position="bottom"
             />
-            <div style={{ display: 'flex', flexDirection: 'column' }}>
-              {paginatedNotifications.map((item) => (
-              <div
-                key={item.id}
-                style={{
-                  padding: '1rem 1.25rem',
-                  borderBottom: '1px solid var(--color-border)',
-                  background: item.is_read ? 'transparent' : 'var(--color-table-header-bg)',
-                  display: 'flex',
-                  alignItems: 'flex-start',
-                  justifyContent: 'space-between',
-                  gap: '1rem',
-                  transition: 'background-color 0.15s ease',
-                }}
-                className="table-row-hover"
-              >
-                <div style={{ display: 'flex', alignItems: 'flex-start', gap: '0.85rem' }}>
-                  <div style={{ marginTop: '0.15rem' }}>
-                    {getSeverityIcon(item.severity)}
-                  </div>
-                  <div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                      <span style={{ fontWeight: 700, fontSize: '0.88rem', color: 'var(--color-text)' }}>
-                        {item.title}
-                      </span>
-                      {!item.is_read && (
-                        <span style={{ width: 6, height: 6, borderRadius: '50%', background: 'var(--color-primary)' }} />
-                      )}
-                    </div>
-                    <p style={{ fontSize: '0.8rem', color: 'var(--color-text-muted)', margin: '0.25rem 0 0.45rem', lineHeight: 1.5 }}>
-                      {item.message}
-                    </p>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.85rem', fontSize: '0.72rem', color: 'var(--color-text-muted)' }}>
-                      <span>{new Date(item.created_at).toLocaleString()}</span>
-                      {item.link && (
-                        <button
-                          type="button"
-                          className="link-primary"
-                          style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '0.25rem' }}
-                          onClick={() => navigate(item.link)}
-                        >
-                          <span>Open related view</span>
-                          <ExternalLink size={11} />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                </div>
-
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexShrink: 0 }}>
-                  {!item.is_read && (
-                    <button
-                      type="button"
-                      className="btn btn-ghost"
-                      style={{ padding: '0.3rem 0.5rem', fontSize: '0.75rem' }}
-                      onClick={() => handleMarkAsRead(item.id)}
-                      title="Mark as read"
-                    >
-                      <Check size={13} />
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="btn btn-ghost"
-                    style={{ padding: '0.3rem 0.5rem', color: 'var(--color-text-muted)' }}
-                    onClick={() => handleDelete(item.id)}
-                    title="Dismiss notification"
-                  >
-                    <Trash2 size={13} />
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-        </>
-      )}
-      </div>
-    </div>
+          </>
+        )}
+      </SectionPanel>
+    </PageShell>
   );
 }

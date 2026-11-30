@@ -5,7 +5,7 @@ Roadmap Task 3.
 
 from fastapi.testclient import TestClient
 
-from tests.supply_chain_helpers import SAFE_PICKLE, EVIL_PICKLE, auth_headers, scan, upload
+from tests.supply_chain_helpers import SAFE_PICKLE, EVIL_PICKLE, _resolve_headers, auth_headers, scan, upload
 
 
 def test_cyclonedx_15_mlbom_generation(client: TestClient):
@@ -13,7 +13,7 @@ def test_cyclonedx_15_mlbom_generation(client: TestClient):
     art = upload(client, "model_resnet.pkl", SAFE_PICKLE)
     scan(client, art["id"])
 
-    res = client.get(f"/api/v1/artifacts/{art['id']}/mlbom?spec_version=1.5")
+    res = client.get(f"/api/v1/artifacts/{art['id']}/mlbom?spec_version=1.5", headers=_resolve_headers(client, None))
     assert res.status_code == 200
     bom = res.json()
 
@@ -45,7 +45,7 @@ def test_eu_ai_act_compliance_scorecard_safe_model(client: TestClient):
     scan(client, art["id"])
     client.post(f"/api/v1/artifacts/{art['id']}/sign", headers=headers)
 
-    res = client.get(f"/api/v1/artifacts/{art['id']}/compliance")
+    res = client.get(f"/api/v1/artifacts/{art['id']}/compliance", headers=headers)
     assert res.status_code == 200
     scorecard = res.json()
 
@@ -64,10 +64,11 @@ def test_eu_ai_act_compliance_scorecard_safe_model(client: TestClient):
 
 def test_eu_ai_act_compliance_scorecard_high_risk_model(client: TestClient):
     """Verify high-risk artifact receives failing / non-compliant score and remediation actions."""
-    art = upload(client, "evil_model.pkl", EVIL_PICKLE)
-    scan(client, art["id"])
+    headers = auth_headers(client)
+    art = upload(client, "evil_model.pkl", EVIL_PICKLE, headers=headers)
+    scan(client, art["id"], headers=headers)
 
-    res = client.get(f"/api/v1/artifacts/{art['id']}/compliance")
+    res = client.get(f"/api/v1/artifacts/{art['id']}/compliance", headers=headers)
     assert res.status_code == 200
     scorecard = res.json()
 
@@ -81,7 +82,7 @@ def test_model_card_markdown_includes_scorecard(client: TestClient):
     art = upload(client, "card_model.pkl", SAFE_PICKLE)
     scan(client, art["id"])
 
-    res = client.get(f"/api/v1/artifacts/{art['id']}/model-card")
+    res = client.get(f"/api/v1/artifacts/{art['id']}/model-card", headers=_resolve_headers(client, None))
     assert res.status_code == 200
     assert "text/markdown" in res.headers.get("content-type", "")
     md = res.text

@@ -2,8 +2,8 @@
 AISecGuard — Notification Pydantic Schemas
 """
 
-from datetime import datetime
 from pydantic import BaseModel, ConfigDict
+from app.utils.datetime_utils import UtcDatetime
 
 
 class NotificationResponse(BaseModel):
@@ -16,7 +16,7 @@ class NotificationResponse(BaseModel):
     severity: str
     is_read: bool
     link: str | None = None
-    created_at: datetime
+    created_at: UtcDatetime
 
 
 class NotificationCreate(BaseModel):

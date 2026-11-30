@@ -81,12 +81,14 @@ export default function RegisterPage() {
         },
       });
     } catch (err) {
-      const detail = err.response?.data?.detail;
-      setError(
-        typeof detail === 'string'
-          ? detail
-          : 'Registration failed. Please ensure this email is not already registered.'
-      );
+      const msg = !err.response
+        ? 'Unable to reach AISecGuard server. Please verify the backend is running.'
+        : Array.isArray(err.response?.data?.detail)
+          ? err.response.data.detail.map((d) => d.msg).join('; ')
+          : typeof err.response?.data?.detail === 'string'
+            ? err.response.data.detail
+            : 'Registration failed. Please ensure this email is not already registered.';
+      setError(msg);
     } finally {
       setLoading(false);
     }

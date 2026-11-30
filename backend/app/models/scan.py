@@ -3,9 +3,10 @@ AISecGuard — Scan ORM Model
 Week 3: Represents a single security scan of an artifact.
 """
 
+import json
 import uuid
 from datetime import datetime, timezone
-from sqlalchemy import String, DateTime, ForeignKey, Enum as SAEnum, Integer
+from sqlalchemy import Boolean, String, DateTime, ForeignKey, Enum as SAEnum, Integer, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
@@ -54,12 +55,37 @@ class Scan(Base):
     user_id: Mapped[str | None] = mapped_column(
         String(36), nullable=True, index=True
     )
+    current_phase: Mapped[str | None] = mapped_column(
+        String(60), nullable=True
+    )
+    progress_message: Mapped[str | None] = mapped_column(
+        Text, nullable=True
+    )
+    error_message: Mapped[str | None] = mapped_column(
+        Text, nullable=True
+    )
+    cancel_requested: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="0"
+    )
+    phase_history_json: Mapped[str | None] = mapped_column(
+        Text, nullable=True
+    )
 
     # Relationships
     artifact: Mapped["Artifact"] = relationship("Artifact", back_populates="scans")
     @property
     def job_id(self) -> str:
         return self.id
+
+    @property
+    def phase_history(self) -> list[dict]:
+        if not self.phase_history_json:
+            return []
+        try:
+            parsed = json.loads(self.phase_history_json)
+            return parsed if isinstance(parsed, list) else []
+        except Exception:
+            return []
 
     findings: Mapped[list["Finding"]] = relationship(
         "Finding", back_populates="scan", cascade="all, delete-orphan"

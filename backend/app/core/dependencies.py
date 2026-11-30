@@ -3,7 +3,7 @@ AISecGuard — Authentication FastAPI Dependency
 Week 5: get_current_user dependency for protected routes.
 """
 
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Query, status
 from fastapi.security import APIKeyHeader, OAuth2PasswordBearer
 from sqlalchemy.orm import Session
 
@@ -162,7 +162,41 @@ def require_role(*roles: UserRole) -> Callable:
 
 
 # Convenience shorthand dependencies
-get_analyst_or_admin = require_role(UserRole.ANALYST, UserRole.ADMIN)
-get_admin_only = require_role(UserRole.ADMIN)
-get_any_authenticated = require_role(UserRole.ADMIN, UserRole.ANALYST, UserRole.AUDITOR)
+get_analyst_or_admin = require_role(UserRole.ANALYST, UserRole.ADMIN, UserRole.SUPER_ADMIN)
+get_admin_only = require_role(UserRole.ADMIN, UserRole.SUPER_ADMIN)
+get_any_authenticated = require_role(
+    UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.ANALYST, UserRole.AUDITOR
+)
+
+
+def get_sse_user(
+    bearer_token: Optional[str] = Depends(oauth2_scheme),
+    query_token: Optional[str] = Query(None, alias="token"),
+    api_key: Optional[str] = Depends(api_key_scheme),
+    db: Session = Depends(get_db),
+) -> User:
+    """Authenticate SSE stream requests via Bearer header, X-API-Key, or ?token query param."""
+    return get_current_user(token=bearer_token or query_token, api_key=api_key, db=db)
+
+
+def assert_resource_access(
+    user: User,
+    owner_user_id: str | None,
+    *,
+    allow_auditor: bool = True,
+    action: str = "access",
+) -> None:
+    """Verify the current user can access or act on a resource (tenant + RBAC check)."""
+    if user.id == LOCAL_ANALYST_ID:
+        return
+    if user.role in (UserRole.ADMIN.value, UserRole.SUPER_ADMIN.value):
+        return
+    if allow_auditor and user.role == UserRole.AUDITOR.value:
+        return
+    if owner_user_id is None or owner_user_id == user.id:
+        return
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail=f"You do not have permission to {action} this resource.",
+    )
 

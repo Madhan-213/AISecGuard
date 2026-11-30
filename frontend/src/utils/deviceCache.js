@@ -13,7 +13,7 @@ function getCurrentUserId() {
       const u = JSON.parse(rawUser);
       return u.id || u.email || 'default';
     }
-    const token = localStorage.getItem('access_token');
+    const token = localStorage.getItem('access_token') || sessionStorage.getItem('access_token');
     if (token) {
       // Decode JWT payload (middle section)
       const base64Url = token.split('.')[1];
@@ -239,7 +239,7 @@ export const deviceCache = {
     const artifacts = this.getArtifacts();
     const art = artifacts.find((a) => a.id === artifactId);
     if (art) {
-      art.status = 'ACTIVE';
+      art.status = 'SCANNED';
       art.quarantine_reason = null;
       art.released_at = new Date().toISOString();
       writeJson(artKey, artifacts);

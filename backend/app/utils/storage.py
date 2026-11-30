@@ -9,10 +9,13 @@ Security principles enforced:
   - Files are NEVER executed — this is read/write storage only
 """
 
+import hashlib
 import uuid
 import os
 import io
 from pathlib import Path
+
+from fastapi import HTTPException, UploadFile, status
 
 from app.core.config import settings
 
@@ -76,6 +79,55 @@ def save_upload(file_data: bytes | io.IOBase, storage_path: str) -> int:
         f.write(content)
 
     return len(content)
+
+
+async def save_upload_stream(
+    upload_file: UploadFile,
+    storage_path: str,
+    max_bytes: int,
+    chunk_size: int = 65536,
+) -> tuple[int, str]:
+    """
+    Stream an UploadFile directly to disk while computing SHA-256 and enforcing max_bytes.
+    Aborts cleanly and deletes partial files if empty or oversized.
+    """
+    hasher = hashlib.sha256()
+    total_bytes = 0
+    dest = Path(storage_path)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+
+    try:
+        with open(dest, "wb") as out:
+            while True:
+                chunk = await upload_file.read(chunk_size)
+                if not chunk:
+                    break
+                total_bytes += len(chunk)
+                if total_bytes > max_bytes:
+                    raise HTTPException(
+                        status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                        detail=(
+                            f"File exceeds maximum allowed size of "
+                            f"{max_bytes // (1024 * 1024) or 1} MB ({max_bytes} bytes)."
+                        ),
+                    )
+                hasher.update(chunk)
+                out.write(chunk)
+    except HTTPException:
+        dest.unlink(missing_ok=True)
+        raise
+    except Exception:
+        dest.unlink(missing_ok=True)
+        raise
+
+    if total_bytes == 0:
+        dest.unlink(missing_ok=True)
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Uploaded file is empty.",
+        )
+
+    return total_bytes, hasher.hexdigest()
 
 
 def delete_artifact_file(storage_path: str) -> bool:

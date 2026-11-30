@@ -17,14 +17,19 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
+from app.core.dependencies import LOCAL_ANALYST_ID, get_current_user
 from app.db.session import get_db
 from app.models.artifact import Artifact
-from app.models.enums import ArtifactType, FindingSeverity
+from app.models.enums import ArtifactType, FindingSeverity, UserRole
 from app.models.finding import Finding
 from app.models.scan import Scan
+from app.models.user import User
 from app.scanners import SCANNER_REGISTRY
 from app.services import signing_service
+from app.services.policy_service import get_effective_max_upload_mb
 from app.services.queries import latest_scan_ids, plain
+from app.utils.csv_safe import sanitize_csv_row
+from app.utils.datetime_utils import utc_isoformat
 
 system_router = APIRouter()
 exports_router = APIRouter()
@@ -43,7 +48,7 @@ EXPORT_COLUMNS = [
 
 
 @system_router.get("/info", summary="Scanners, limits and integration status")
-def system_info():
+def system_info(db: Session = Depends(get_db)):
     try:
         signing = {"algorithm": signing_service.ALGORITHM, "key_id": signing_service.key_id()}
     except Exception:  # unwritable key directory: report it instead of failing the page
@@ -55,7 +60,7 @@ def system_info():
             {"artifact_type": t.value, "name": scanner.name, "extensions": _EXTENSIONS.get(t, [])}
             for t, scanner in SCANNER_REGISTRY.items()
         ],
-        "max_upload_mb": settings.MAX_UPLOAD_SIZE_MB,
+        "max_upload_mb": get_effective_max_upload_mb(db),
         "auth": {"no_login_required": bool(settings.NO_LOGIN_REQUIRED), "api_key_header": "X-API-Key"},
         "signing": signing,
         "integrations": {
@@ -107,16 +112,25 @@ def export_findings(
     severity: FindingSeverity | None = Query(None),
     artifact_type: ArtifactType | None = Query(None),
     latest_only: bool = Query(True, description="Only each artifact's most recent completed scan"),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    privileged_roles = {UserRole.ADMIN.value, UserRole.SUPER_ADMIN.value, UserRole.AUDITOR.value}
+    scoped_user_id = (
+        current_user.id
+        if current_user and current_user.id != LOCAL_ANALYST_ID and current_user.role not in privileged_roles
+        else None
+    )
     query = (
         select(Finding, Scan, Artifact)
         .join(Scan, Finding.scan_id == Scan.id)
         .join(Artifact, Scan.artifact_id == Artifact.id)
         .order_by(Artifact.original_filename, Scan.completed_at.desc())
     )
+    if scoped_user_id:
+        query = query.where(Scan.user_id == scoped_user_id)
     if latest_only:
-        query = query.where(Scan.id.in_(latest_scan_ids(db) or [""]))
+        query = query.where(Scan.id.in_(latest_scan_ids(db, user_id=scoped_user_id) or [""]))
     if severity:
         query = query.where(Finding.severity == severity.value)
     if artifact_type:
@@ -129,7 +143,7 @@ def export_findings(
             "artifact_id": artifact.id,
             "sha256": artifact.sha256,
             "scan_id": scan.id,
-            "scan_completed_at": scan.completed_at.isoformat() if scan.completed_at else None,
+            "scan_completed_at": utc_isoformat(scan.completed_at),
             "risk_level": plain(scan.risk_level),
             "risk_score": scan.risk_score,
             "rule_id": finding.rule_id,
@@ -150,7 +164,7 @@ def export_findings(
     buffer = io.StringIO()
     writer = csv.DictWriter(buffer, fieldnames=EXPORT_COLUMNS)
     writer.writeheader()
-    writer.writerows(rows)
+    writer.writerows(sanitize_csv_row(r) for r in rows)
     return Response(
         content=buffer.getvalue(),
         media_type="text/csv; charset=utf-8",
